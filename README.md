@@ -22,8 +22,10 @@ Framework/
 MobileApps/
   OOTB/TECHMOBILE/     IBM app sources as shipped (MAF Configuration download)        (mdt ootb app)
   CUSTOMIZED/TECHMOBILE/   your app; builds, pushes and publishes use it              (you)
+Maximo/                Maximo Manage changes: Application Designer exports, scripts, CHANGES.md
 images/                IBM image tars (local only, 3.5 GB each)
 patches/               mdt diff output: what you changed vs OOTB, per tree (review)
+workspace/             your scratch files: specs, test docs, notes (local only, never committed)
 AGENTS.md              agent rules + permission policy        mdt/  the tool
 ```
 

@@ -10,6 +10,10 @@
 !/targets/example.json
 !/targets/README.md
 
+# scratch files (specs, test documents, notes): only the README is committed
+/workspace/*
+!/workspace/README.md
+
 # per-clone agent policy and personal Claude Code settings
 /AGENTS.local.md
 /.claude/settings.local.json

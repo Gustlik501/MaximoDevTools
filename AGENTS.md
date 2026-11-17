@@ -68,6 +68,10 @@ server (UAT or prod data).
 - Layout: `Framework/OOTB` + `MobileApps/OOTB/<APP>` are IBM's pristine sources;
   `Framework/CUSTOMIZED` + `MobileApps/CUSTOMIZED/<APP>` are the project's. Builds
   use CUSTOMIZED.
+- `Maximo/` tracks Maximo Manage changes: exports in `apps/`, `system/` and `scripts/`
+  (`Maximo/README.md`). Edit `Maximo/CHANGES.md` only when the user asks for it.
+  `workspace/` holds the user's local files (specs, test docs, notes). It is git-ignored,
+  and agents may read it and write scratch output there.
 - **Never edit OOTB by hand.** It only changes through `mdt ootb framework|app` during a
   Maximo update, followed by `mdt upgrade` (the `mdt-upgrade` skill).
 - Framework edits go in `Framework/CUSTOMIZED/<package>/`: minimal, LF, IBM's formatting
@@ -80,4 +84,6 @@ server (UAT or prod data).
 - Never commit `images/`, `out/`, `dist/`, `.mdt/`, `mdt.json`, `AGENTS.local.md`,
   `targets/*.json`. Never print target credentials. The repo contains IBM code: it
   must stay private.
+- Commits are the user's: no AI attribution in commit messages or PR descriptions
+  (no `Co-Authored-By:` agent trailer, no "Generated with ..." line, no agent name).
 - Uploads: `--dry-run` first, name the target environment, never a debug build.
