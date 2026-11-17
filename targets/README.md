@@ -12,13 +12,20 @@ Auth, pick one:
   (needs `workspaceid`), like the Configuration app does
 
 `mdt rest` needs `apikey` (preferred, `/<context>/api/`) or `userName` + `password`
-(`/<context>/oslc/`, `--via local` only); an `accessToken` alone is not enough.
+(`/<context>/oslc/`); an `accessToken` alone is not enough.
 
-`insecure: true` skips TLS verification (self-signed test clusters only).
+TLS (curl, uploads and `mdt rest`):
+- `cacert`: a PEM file with the CA that issued the server's certificate (relative to the
+  repo or absolute), for servers with an internal CA the PC doesn't trust. The file can
+  live next to the target (`targets/<name>-ca.pem`, git-ignored too). Windows `curl.exe`
+  (Schannel) verifies with it, revocation included, when the CA's CRL is reachable from
+  the PC.
+- `insecure: true` skips TLS verification (self-signed test clusters only). `cacert` wins
+  when both are set.
 
 For `mdt rest`:
 - `readOnly: true`: mdt refuses everything but GET on this target, whatever the agent
   policy. Use it for production and production-like environments.
-- `restVia`: `"local"` (default) sends from the PC with curl; `"device"` sends from the
-  Navigator WebView on the connected device, for when only the device reaches the server
-  (VPN). `--via` overrides it.
+- `restVia`: `"local"` (default) sends from the PC with curl; `"device"` sends the same
+  curl through the connected device (a TCP relay on the device plus `adb forward`), for
+  when only the device reaches the server (VPN). `--via` overrides it.

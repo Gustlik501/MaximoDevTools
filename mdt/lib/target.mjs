@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {P, curlExe, fail, readJson} from './util.mjs';
+import {P, abs, curlExe, fail, readJson, rel} from './util.mjs';
 
 /** target names: targets/*.json except example.json */
 export function targetNames() {
@@ -46,7 +46,8 @@ export function targetSummary(name) {
   const t = readJson(path.join(P.targets, `${name}.json`));
   if (!t) return `${name}: empty or invalid JSON`;
   const host = `${t.protocol || '?'}://${t.domain || '?'}${t.port ? `:${t.port}` : ''}`;
-  return `${name.padEnd(12)} ${host}  ${authOf(t)}, rest via ${t.restVia || 'local'}${t.readOnly ? ', readOnly' : ''}`;
+  const tls = t.cacert ? ', cacert' : t.insecure ? ', insecure' : '';
+  return `${name.padEnd(12)} ${host}  ${authOf(t)}, rest via ${t.restVia || 'local'}${t.readOnly ? ', readOnly' : ''}${tls}`;
 }
 
 /** <protocol>://<domain>[:port][/<context>] */
@@ -66,14 +67,29 @@ export function secretsOf(t) {
 /** s => s with every secret replaced by *** */
 export const masker = secrets => s => secrets.filter(Boolean).reduce((acc, v) => acc.split(v).join('***'), String(s ?? ''));
 
-/** run curl with {method, url, headers} in a temporary config file (mode 600, deleted afterwards) */
-export function curlK(req, args, {insecure = false} = {}) {
+/**
+ * curl's TLS options for a target: "cacert" (PEM file, relative to the repo or absolute)
+ * -> --cacert, else "insecure": true -> -k, else the system's trust store.
+ * Windows curl.exe (Schannel) takes --cacert since 7.60; a server whose CA is only in the
+ * file then verifies, revocation included (the CA's CRL must be reachable from the PC).
+ */
+export function tlsArgs(t) {
+  if (t.cacert) {
+    const f = abs(String(t.cacert));
+    if (!fs.existsSync(f)) fail(`${rel(t.file)}: "cacert" file not found: ${f}`);
+    return ['--cacert', f];
+  }
+  return t.insecure ? ['-k'] : [];
+}
+
+/** run curl with {method, url, headers} in a temporary config file (mode 600, deleted afterwards); tls = tlsArgs(target) */
+export function curlK(req, args, tls = []) {
   const q = s => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   const cfgFile = path.join(P.tmp, `curl-${process.pid}.cfg`);
   fs.mkdirSync(P.tmp, {recursive: true});
   fs.writeFileSync(cfgFile, [`url = ${q(req.url)}`, `request = ${q(req.method)}`, ...req.headers.map(h => `header = ${q(h)}`)].join('\n') + '\n', {mode: 0o600});
   try {
-    const r = spawnSync(curlExe(), [...(insecure ? ['-k'] : []), '-K', cfgFile, ...args], {encoding: 'utf8', maxBuffer: 1 << 26});
+    const r = spawnSync(curlExe(), [...tls, '-K', cfgFile, ...args], {encoding: 'utf8', maxBuffer: 1 << 26});
     if (r.error) fail(`curl: ${r.error.message}`);
     return r;
   } finally {

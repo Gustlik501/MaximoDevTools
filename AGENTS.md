@@ -62,7 +62,8 @@ server (UAT or prod data).
   `device`, `shell input`: `device-ui`, anything else: `device`); uninstall, `pm clear`,
   `rm`, `settings put` and reboot always need approval.
 - Maximo data (records the device user can't see, creating test data): `mdt rest` with
-  the target's API key; `--via device` when the PC has no VPN to the server. It follows
+  the target's API key; `--via device` (tunneled through the device, runs as the key's
+  owner) when the PC has no VPN to the server. It follows
   `rest` (GET = read, POST/PATCH/DELETE/`--action` = write).
 - Maximo REST only through `mdt rest`: no raw `curl`/`Invoke-WebRequest` to Maximo and no
   REST calls in `mdt eval`. The hook can't classify those; `mdt rest` follows `rest`.

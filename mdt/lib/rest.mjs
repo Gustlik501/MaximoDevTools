@@ -1,6 +1,7 @@
-// mdt rest: Maximo REST with a target's API key (targets/<name>.json), sent from
-// the PC (curl, like mdt upload) or from the device: inside the Navigator WebView
-// over DevTools, for when only the device reaches Maximo (customer VPN).
+// mdt rest: Maximo REST with a target's API key (targets/<name>.json), sent with
+// curl from the PC (like mdt upload). via device: the same curl, but the connection
+// goes through the connected device, for when only the device reaches Maximo
+// (customer VPN).
 //
 //   GET     as is
 //   POST    creates (JSON body)
@@ -10,28 +11,29 @@
 // Policy key `rest` (GET = read, anything else = write). A target with
 // "readOnly": true refuses everything but GET, whatever the policy.
 //
-// via device: window.defaultFetch (Maximo Mobile's native fetch: no CORS) with the
-// apikey header. It also sends the WebView's session cookies, so an identity
-// guard runs first: whoami through it must answer as the key owner (whoami through
-// XMLHttpRequest + ?apikey=, which carries no session). If it answers as the device
-// user, GET falls back to XMLHttpRequest and writes are refused. The guard also
-// checks that the device's own session still answers as the device user afterwards.
+// via device: a TCP relay on the device (`adb shell toybox nc -L -s 127.0.0.1 -p <dp>
+// toybox nc <domain> <port>`, one forked nc per connection, under `timeout`) plus
+// `adb forward tcp:<lp> tcp:<dp>`; curl connects with
+// `--connect-to <domain>:<port>:127.0.0.1:<lp>`.
+// Host name, SNI, certificate check and Host header stay those of the server: TLS is
+// end to end, the device only copies bytes and no app session is involved. The relay
+// and the forward live only for the one request.
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {Device} from './device.mjs';
-import {Cdp} from './drive.mjs';
 import {P, c, fail, rel} from './util.mjs';
-import {curlK, masker, maxauthOf, maximoBase, readTarget, secretsOf, targetNames} from './target.mjs';
+import {curlK, masker, maxauthOf, maximoBase, readTarget, secretsOf, targetNames, tlsArgs} from './target.mjs';
 
 export const METHODS = ['GET', 'POST', 'PATCH', 'DELETE'];
 export const USAGE =
   "usage: mdt rest GET|POST|PATCH|DELETE <path> [--target T] [--data '<json>' | --data @file.json] [--action wsmethod:X] [--properties a,b] [--via device|local] [--serial S] [--raw] [--dry-run]";
 const TIMEOUT_S = 120; // one request
-const GUARD_TIMEOUT_S = 30; // each whoami of the identity guard
+const RELAY_WAIT_MS = 5000; // until the relay on the device listens
+const RELAY_LIFETIME_S = TIMEOUT_S + 30; // the relay ends by itself even if mdt is killed without cleanup
 
 // stdout carries the response only; everything else goes to stderr
 const note = (...a) => console.error(c.dim('[mdt]'), ...a);
-const loud = msg => console.error(c.yellow(`[mdt] ${msg}`));
 
 // ---------------------------------------------------------------- the request
 
@@ -142,26 +144,28 @@ export function prepareRest(pos, opt) {
   const via = String(opt.via && opt.via !== true ? opt.via : t.restVia || 'local').toLowerCase();
   if (via !== 'device' && via !== 'local') fail(`--via device|local (got ${via})`);
   const req = buildRequest(t, m, input, opt);
-  if (via === 'device' && !t.apikey && !opt['dry-run']) fail(`--via device needs "apikey" in ${rel(t.file)} (userName + password works --via local only)`);
   return {t, req, via};
 }
 
 export async function sendRest(cfg, {t, req, via}, opt) {
   const mask = masker(secretsOf(t));
   if (opt['dry-run']) return dryRun(t, req, via, mask);
-  const res = via === 'device' ? await viaDevice(cfg, t, req, opt, mask) : viaLocal(t, req, mask);
+  const res = via === 'device' ? await viaDevice(cfg, t, req, opt, mask) : curlRest(t, req, mask);
   printResponse(res, opt);
 }
+
+/** the server's port: the target's, or the protocol's default */
+const serverPort = t => Number(t.port) || (String(t.protocol).toLowerCase() === 'http' ? 80 : 443);
 
 function dryRun(t, req, via, mask) {
   const sentAs = req.httpMethod !== req.method ? ` (sent as ${req.httpMethod})` : '';
   console.log(`${req.method}${sentAs} ${mask(req.url)}`);
   for (const h of req.headers) console.log(`  ${mask(h)}`);
   if (req.body) console.log(`  body ${req.body}`);
-  console.log(
-    `target ${t.name}, via ${via}${via === 'device' ? ' (window.defaultFetch after the identity guard; GET falls back to XMLHttpRequest if Maximo answers as the device user)' : ''}`
-  );
-  if (req.auth.missing) loud(req.auth.missing);
+  const tls = t.cacert ? `, --cacert ${t.cacert}` : t.insecure ? ', -k (insecure)' : '';
+  const tunnel = `relay on the device to ${t.domain}:${serverPort(t)} + adb forward, curl --connect-to ${t.domain}:${serverPort(t)}:127.0.0.1:<local port>`;
+  console.log(`target ${t.name}, via ${via}${via === 'device' ? ` (${tunnel})` : ''}${tls}`);
+  if (req.auth.missing) console.error(c.yellow(`[mdt] ${req.auth.missing}`));
   note('dry run: nothing sent');
 }
 
@@ -200,21 +204,23 @@ export function maximoError(text) {
   return [message, reason && !message.includes(reason) ? `(${reason})` : ''].filter(Boolean).join(' ') || null;
 }
 
-// ---------------------------------------------------------------- via local: curl
+// ---------------------------------------------------------------- curl (both ways)
 
-function viaLocal(t, req, mask) {
-  note(`${req.method} ${mask(req.url)} via local (${req.auth.kind})`);
+/** the request with curl; tunnel = {lp, serial} when it goes through the device */
+function curlRest(t, req, mask, tunnel = null) {
+  note(`${req.method} ${mask(req.url)} via ${tunnel ? `device ${tunnel.serial}` : 'local'} (${req.auth.kind})`);
   const outFile = path.join(P.tmp, `rest-${process.pid}.out`);
   const inFile = path.join(P.tmp, `rest-${process.pid}.in`);
   const args = ['-sS', '-g', '--connect-timeout', '15', '--max-time', String(TIMEOUT_S), '-o', outFile, '-w', '%{http_code} %{time_total} %header{location}'];
+  if (tunnel) args.push('--connect-to', `${t.domain}:${serverPort(t)}:127.0.0.1:${tunnel.lp}`);
   try {
     if (req.body !== null) {
       fs.mkdirSync(P.tmp, {recursive: true});
       fs.writeFileSync(inFile, req.body);
       args.push('--data-binary', `@${inFile}`);
     }
-    const r = curlK({method: req.httpMethod, url: req.url, headers: req.headers}, args, {insecure: !!t.insecure});
-    if (r.status !== 0) fail(curlError(t, r, mask));
+    const r = curlK({method: req.httpMethod, url: req.url, headers: req.headers}, args, tlsArgs(t));
+    if (r.status !== 0) fail(curlError(t, r, mask, !!tunnel));
     const [code, secs, location] = mask(r.stdout).trim().split(/\s+/);
     return {status: Number(code), ms: Number(secs) * 1000, location, body: fs.existsSync(outFile) ? mask(fs.readFileSync(outFile, 'utf8')) : ''};
   } finally {
@@ -222,160 +228,92 @@ function viaLocal(t, req, mask) {
   }
 }
 
-function curlError(t, r, mask) {
+function curlError(t, r, mask, viaDev) {
   const msg = mask(String(r.stderr || '').trim()).replace(/^curl: /, '') || 'no detail';
-  const where = {6: `${t.domain} does not resolve from this PC`, 7: `no connection to ${t.domain}`, 28: `no answer from ${t.domain} in time`}[r.status];
-  const hint = where
-    ? `\n  ${where}: not on the customer network/VPN? Send it from the device: --via device (or "restVia": "device" in ${rel(t.file)})`
-    : r.status === 60
-      ? '\n  TLS certificate not trusted: "insecure": true in the target (self-signed test clusters only)'
-      : '';
+  const tlsTrust = /SEC_E_UNTRUSTED_ROOT|SEC_E_CERT|CERT_E_|CRYPT_E_|certificate|issuer/i.test(msg);
+  let hint = '';
+  if (tlsTrust || r.status === 60) {
+    hint = `\n  TLS: this PC does not trust the server's certificate. Put the CA (PEM) into "cacert" in ${rel(t.file)}, or "insecure": true (test clusters only)`;
+  } else if (viaDev && [7, 28, 35, 52, 56].includes(r.status)) {
+    hint = `\n  through the device: the relay on the device got no connection to ${t.domain}:${serverPort(t)}. Is the device on the customer network/VPN?`;
+  } else if (!viaDev && [6, 7, 28].includes(r.status)) {
+    const where = {6: `${t.domain} does not resolve from this PC`, 7: `no connection to ${t.domain}`, 28: `no answer from ${t.domain} in time`}[r.status];
+    hint = `\n  ${where}: not on the customer network/VPN? Send it through the device: --via device (or "restVia": "device" in ${rel(t.file)})`;
+  }
   return `curl exit ${r.status}: ${msg}${hint}`;
 }
 
-// ---------------------------------------------------------------- via device: Navigator WebView
+// ---------------------------------------------------------------- via device: the tunnel
 
-// page-side helpers, put in front of each page script (A = arguments)
-const PAGE_LIB = `
-const __fetch = async (url, init) => {
-  if (typeof window.defaultFetch !== 'function') return {status: 0, error: 'window.defaultFetch is missing in the Navigator page'};
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(new Error('timeout after ' + A.timeout / 1000 + 's')), A.timeout);
-  const t0 = Date.now();
-  try {
-    const r = await window.defaultFetch(url, Object.assign({}, init, {signal: ctl.signal}));
-    const body = await r.text();
-    return {status: r.status, body, location: (r.headers && r.headers.get('location')) || undefined, ms: Date.now() - t0};
-  } catch (e) {
-    return {status: 0, error: String((e && e.message) || e)};
-  } finally {
-    clearTimeout(timer);
-  }
-};
-const __xhr = url => new Promise(res => {
-  const t0 = Date.now();
-  const x = new XMLHttpRequest();
-  x.open('GET', url);
-  x.setRequestHeader('Accept', 'application/json');
-  x.timeout = A.timeout;
-  x.onload = () => res({status: x.status, body: x.responseText, ms: Date.now() - t0});
-  x.onerror = () => res({status: 0, error: 'XMLHttpRequest failed (network or CORS)'});
-  x.ontimeout = () => res({status: 0, error: 'timeout after ' + A.timeout / 1000 + 's'});
-  x.send();
-});
-const __who = r => {
-  if (r.status !== 200) return {status: r.status, error: r.error || String(r.body || '').slice(0, 2000)};
-  try {
-    const j = JSON.parse(r.body);
-    return {status: 200, userName: j.userName, loginID: j.loginID, personid: j.personid};
-  } catch (e) {
-    return {status: 200, error: 'whoami did not answer JSON'};
-  }
-};
-const __session = async () => __who(await __fetch(A.base + '/whoami?lean=1', {method: 'GET', headers: {accept: 'application/json'}}));
-`;
+const sleep = ms => new Promise(res => setTimeout(res, ms));
 
-// device session, key owner (XHR: no cookies sent or stored), the key through defaultFetch, device session again.
-// If the server answered the session-less whoami with anything but 200 (an invalid key is a 400),
-// the key is not sent along with the session at all.
-const GUARD = `
-const sessionBefore = await __session();
-const owner = __who(await __xhr(A.base + '/whoami?lean=1&apikey=' + encodeURIComponent(A.key)));
-if (owner.status !== 0 && owner.status !== 200) return {sessionBefore, owner};
-const fetched = __who(await __fetch(A.base + '/whoami?lean=1', {method: 'GET', headers: {apikey: A.key, accept: 'application/json'}}));
-const sessionAfter = await __session();
-return {sessionBefore, owner, fetched, sessionAfter};
-`;
-
-const FETCH = `
-const r = await __fetch(A.url, {method: A.method, headers: A.headers, body: A.body === null ? undefined : A.body});
-r.sessionAfter = await __session();
-return r;
-`;
-
-const XHR = 'return await __xhr(A.url);';
-
-/** evaluate a page script in the Navigator window; secrets masked in everything that comes back */
-async function inPage(s, script, args, timeoutS, mask) {
-  const expr = `(async () => { const A = ${JSON.stringify({...args, timeout: timeoutS * 1000})}; ${PAGE_LIB}
-try { ${script} } catch (e) { return {pageError: String((e && e.stack) || e)}; } })()`;
-  let r;
-  try {
-    r = await s.evaluate(expr, (timeoutS * 4 + 30) * 1000);
-  } catch (e) {
-    fail(mask(e.message));
-  }
-  r = JSON.parse(mask(JSON.stringify(r ?? null)));
-  if (!r) fail('no answer from the Navigator page');
-  if (r.pageError) fail(`page error: ${r.pageError}`);
-  return r;
+/** TCP ports something listens on, on the device (IPv4 and IPv6) */
+function listening(dev) {
+  const out = dev.cap(['shell', 'cat /proc/net/tcp /proc/net/tcp6'], {allowFail: true}).stdout || '';
+  const ports = new Set();
+  for (const m of out.matchAll(/^\s*\d+:\s+[0-9A-F]+:([0-9A-F]{4})\s+[0-9A-F]+:[0-9A-F]{4}\s+0A\s/gim)) ports.add(parseInt(m[1], 16));
+  return ports;
 }
 
-const loginOf = w => {
-  const id = w && w.status === 200 ? w.userName || w.loginID || w.personid : null;
-  return id ? String(id).toUpperCase() : null;
-};
+/** the relay's command line (bounded by timeout), and a pkill pattern for it that doesn't match the pkill's own shell */
+const relayCmd = (dp, host, port) => `timeout ${RELAY_LIFETIME_S} toybox nc -L -s 127.0.0.1 -p ${dp} toybox nc ${host} ${port}`;
+const relayPattern = dp => `nc -L -s 127.0.0.1 -p ${String(dp).slice(0, -1)}[${String(dp).slice(-1)}] `;
 
-/** one whoami result in words: the login, or what went wrong */
-const whoText = w => {
-  if (!w) return 'not asked';
-  if (loginOf(w)) return loginOf(w);
-  const detail = w.error ? maximoError(w.error) || String(w.error).replace(/\s+/g, ' ').slice(0, 200) : '';
-  return `${w.status ? `HTTP ${w.status}` : 'failed'}${detail ? ` (${detail})` : ''}`;
-};
-
-/** what the identity guard saw, for the log */
-export const guardSummary = g =>
-  `identity guard: device session ${whoText(g.sessionBefore)}; key without session (XHR) ${whoText(g.owner)}; key via defaultFetch ${whoText(g.fetched)}; device session after ${whoText(g.sessionAfter)}`;
-
-/** who the key belongs to and whether defaultFetch with the key runs as that user; fails when it can't tell */
-export function judgeIdentity(g) {
-  const device = loginOf(g.sessionBefore);
-  const after = loginOf(g.sessionAfter);
-  if (device && after && device !== after) {
-    fail(
-      `the device's own Maximo session answered as ${device} before the API key request and as ${after} after it: ` +
-        `Maximo Mobile may now act as ${after}. Check the app (mdt rest --via device must not be used on this device until this is understood).`
-    );
+/** relay on the device + adb forward: {serial, dp, lp, close()}. Nothing on the device changes but these two. */
+async function openTunnel(dev, host, port) {
+  const busy = listening(dev);
+  let dp;
+  do dp = 20000 + Math.floor(Math.random() * 10000);
+  while (busy.has(dp));
+  const child = spawn(dev.adb, dev.args(['shell', relayCmd(dp, host, port)]), {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true});
+  let stderr = '';
+  let exited = null;
+  child.stderr.on('data', d => (stderr += d));
+  child.on('exit', code => (exited = code ?? 'killed'));
+  child.on('error', e => (exited = e.message));
+  const tn = {serial: dev.serial, dp, lp: null};
+  let closed = false;
+  // synchronous, so that it also works from a signal handler; idempotent
+  tn.close = () => {
+    if (closed) return;
+    closed = true;
+    if (tn.lp) dev.cap(['forward', '--remove', `tcp:${tn.lp}`], {allowFail: true});
+    if (exited === null) child.kill(); // adbd ends the relay when its shell goes away
+    dev.cap(['shell', `pkill -f '${relayPattern(dp)}'`], {allowFail: true}); // and if it didn't: no listener stays behind
+  };
+  try {
+    const t0 = Date.now();
+    while (!listening(dev).has(dp)) {
+      if (exited !== null) fail(`the relay on the device stopped: ${stderr.trim() || `exit ${exited}`}`);
+      if (Date.now() - t0 > RELAY_WAIT_MS) fail(`the relay on the device does not listen on port ${dp} after ${RELAY_WAIT_MS / 1000}s${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
+      await sleep(150);
+    }
+    const r = dev.cap(['forward', 'tcp:0', `tcp:${dp}`], {allowFail: true});
+    tn.lp = Number(String(r.stdout).trim());
+    if (r.status !== 0 || !tn.lp) fail(`adb forward failed: ${String(r.stderr || r.stdout).trim()}`);
+    return tn;
+  } catch (e) {
+    tn.close();
+    throw e;
   }
-  let owner = loginOf(g.owner);
-  const fetched = loginOf(g.fetched);
-  if (!owner && fetched && device && fetched !== device) owner = fetched; // the key won over the session
-  if (!owner) {
-    const st = g.owner?.status;
-    const hint = st >= 400 && st < 500 ? ' Is "apikey" in the target right for this server?' : '';
-    fail(`cannot tell whom the API key belongs to: whoami with the key answered ${whoText(g.owner)}.${hint} Only whoami was sent.`);
-  }
-  return {owner, fetched, device, fetchOk: fetched === owner};
 }
 
 async function viaDevice(cfg, t, req, opt, mask) {
-  const dev = new Device(cfg, opt).ensure();
-  const s = await Cdp.open(dev);
+  const dev = new Device(cfg, opt).select();
+  const port = serverPort(t);
+  const tn = await openTunnel(dev, t.domain, port);
+  const onSignal = () => {
+    tn.close();
+    process.exit(130);
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
   try {
-    const base = `${maximoBase(t)}/api`;
-    const g = await inPage(s, GUARD, {base, key: t.apikey}, GUARD_TIMEOUT_S, mask);
-    note(guardSummary(g));
-    const who = judgeIdentity(g);
-    if (who.fetchOk) {
-      note(`as ${who.owner} via device`);
-      note(`${req.method} ${mask(req.url)}`);
-      const headers = Object.fromEntries(req.headers.map(h => [h.slice(0, h.indexOf(':')), h.slice(h.indexOf(':') + 1).trim()]));
-      const res = await inPage(s, FETCH, {base, url: req.url, method: req.httpMethod, headers, body: req.body}, TIMEOUT_S, mask);
-      const after = loginOf(res.sessionAfter);
-      if (who.device && after && after !== who.device) {
-        loud(`after this request the device's own Maximo session answers as ${after}, not ${who.device}: Maximo Mobile may now act as ${after}. Check the app.`);
-      }
-      return res;
-    }
-    const why = who.fetched
-      ? `Maximo answers the apikey header from the device as ${who.fetched}${who.fetched === who.device ? ' (the device user)' : ''}, not as the key owner ${who.owner}`
-      : 'the request with the apikey header got no usable answer';
-    if (req.method !== 'GET') fail(`refused: ${why}. Nothing was sent. Only GET works this way (XMLHttpRequest, no session); writes need --via local from a network that reaches ${t.domain}.`);
-    note(`as ${who.owner} via device (XMLHttpRequest: ${why})`);
-    note(`${req.method} ${mask(req.url)}`);
-    return await inPage(s, XHR, {url: `${req.url}&apikey=${encodeURIComponent(t.apikey)}`}, TIMEOUT_S, mask);
+    note(`tunnel: 127.0.0.1:${tn.lp} -> device ${tn.serial} port ${tn.dp} -> ${t.domain}:${port}`);
+    return curlRest(t, req, mask, tn);
   } finally {
-    s.close();
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    tn.close();
   }
 }

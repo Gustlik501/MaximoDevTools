@@ -90,12 +90,13 @@ mdt rest PATCH <href> --action wsmethod:changeStatus --data '{"status":"APPR"}'
 mdt rest PATCH <href> --data '{"description":"x"}' --dry-run   # show the request only
 ```
 
-- `--via device` sends from the Navigator WebView when the PC can't reach the server
-  (no VPN); `"restVia": "device"` in the target makes it the default. Maximo Mobile must
-  be running.
-- It prints `[mdt] as <login> via device`. If Maximo answers the key as the device user,
-  GETs fall back to a session-less request and writes are refused: report it, don't work
-  around it.
+- `--via device` sends the same curl through the device (a relay on the device plus
+  `adb forward`, only for that request) when the PC can't reach the server (no VPN);
+  `"restVia": "device"` in the target makes it the default. It runs as the key's owner,
+  not as the device user, and no app has to run. Pass `--serial` when several devices
+  are connected.
+- A TLS error (`SEC_E_UNTRUSTED_ROOT`) means the target needs `"cacert"` (or
+  `"insecure": true`): ask the user, don't add `-k` yourself.
 - Paths are relative to `/<context>/api/`; an `href` from a response works as is. Write
   JSON with quotes into a file and pass `--data @file.json`.
 - Test data you create counts like saving in the app: report what you created (hrefs),

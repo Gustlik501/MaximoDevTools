@@ -147,11 +147,12 @@ mdt rest DELETE os/mxapiwodetail/_V09SSy8xMDAx
   `href` from a response works too. `lean=1` is added. PATCH and DELETE go out as POST with
   `x-method-override`. The response is printed as JSON; `HTTP <status>` goes to stderr, and
   the exit code is non-zero from 400 on. `--dry-run` shows the request (secrets masked).
-- `--via local` (default) sends it from the PC with curl. `--via device` sends it from the
-  Navigator WebView on the connected device (Maximo Mobile running), for when only the
-  device reaches the server (VPN). An identity guard first checks that Maximo answers the
-  key as its owner and not as the logged-in device user; if not, GETs fall back to a
-  session-less request and writes are refused. `"restVia": "device"` makes it the default.
+- `--via local` (default) sends it from the PC with curl. `--via device` sends the same
+  curl through the connected device, for when only the device reaches the server (VPN):
+  a TCP relay on the device (`toybox nc`) plus `adb forward`, only for that request. TLS
+  stays end to end and the request runs as the key's owner, as from the PC; no app has to
+  run. `"restVia": "device"` makes it the default. A server with an internal CA needs
+  `"cacert"` (or `"insecure": true`) in the target, see `targets/README.md`.
 - `--target` can be left out when there is only one target. `"readOnly": true` in a target
   allows GET only.
 

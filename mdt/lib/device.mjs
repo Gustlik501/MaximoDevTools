@@ -31,13 +31,18 @@ export class Device {
     const r = capture(this.adb, ['devices'], {allowFail: true});
     return (r.stdout || '').split(/\r?\n/).slice(1).filter(l => /\tdevice$/.test(l)).map(l => l.split('\t')[0]);
   }
-  /** read-only: pick the device and check run-as works */
-  ensure() {
+  /** read-only: pick the device (any app, any APK) */
+  select() {
     const devs = this.devices();
     if (!devs.length) fail('no adb device connected (adb devices is empty)');
     if (!this.serial && devs.length > 1) fail(`several devices connected (${devs.join(', ')}), pass --serial <id>`);
     if (this.serial && !devs.includes(this.serial)) fail(`device ${this.serial} not connected`);
     this.serial ??= devs[0];
+    return this;
+  }
+  /** read-only: pick the device and check run-as works */
+  ensure() {
+    this.select();
     const r = this.runAs('echo ok', {allowFail: true});
     if (!/ok/.test(r.stdout)) {
       fail(`run-as ${this.pkg} failed: ${String(r.stderr || r.stdout).trim()}\n  The Maximo Mobile APK must be a debuggable build.`);

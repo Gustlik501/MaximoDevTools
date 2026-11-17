@@ -522,7 +522,7 @@ function refuseIfBlocked(cls) {
 
 async function cmdRest(cfg, {pos, opt}) {
   const r = prepareRest(pos, opt); // checks and builds the request, sends nothing
-  if (r.via === 'device' && !opt['dry-run']) refuseIfBlocked('device-read'); // device: off also stops mdt rest --via device
+  if (r.via === 'device' && !opt['dry-run']) refuseIfBlocked('device-read'); // device: off also stops mdt rest --via device (adb shell + forward)
   return sendRest(cfg, r, opt);
 }
 
@@ -628,7 +628,7 @@ Maximo REST   (targets/<name>.json with an API key; policy key rest: GET = read,
   rest GET|POST|PATCH|DELETE <path> [--target T] [--data '<json>' | --data @file.json]
        [--action wsmethod:changeStatus] [--properties a,b] [--via device|local] [--raw] [--dry-run]
                               <path> after /<context>/api/: whoami, "os/mxapiwodetail?oslc.where=wonum=\\"1001\\"", an href
-                              --via device: sent from the Navigator WebView (when only the device reaches Maximo)
+                              --via device: the same curl, tunneled through the device (when only it reaches Maximo)
 
 agent policy   (AGENTS.md defaults, AGENTS.local.md per clone; enforced by the Claude Code hook)
   policy | policy set device=auto device-ui=ask framework=read-only apps=auto uploads=never rest=read-only ...

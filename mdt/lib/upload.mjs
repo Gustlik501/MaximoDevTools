@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fail, info, ok} from './util.mjs';
-import {curlK, masker, maxauthOf, maximoBase, secretsOf} from './target.mjs';
+import {curlK, masker, maxauthOf, maximoBase, secretsOf, tlsArgs} from './target.mjs';
 
 export {describeTarget, loadTarget} from './target.mjs';
 
@@ -37,7 +37,7 @@ export function uploadZip(t, meta, zipFile, {dryRun = false} = {}) {
   info(`${req.method} ${mask(req.url)}`);
   info(`  file ${path.basename(zipFile)} (${(fs.statSync(zipFile).size / 1e6).toFixed(1)} MB)`);
   if (dryRun) return info('dry run: nothing sent');
-  const r = curlK(req, ['-sS', '--fail-with-body', '-T', zipFile, '-w', '\nHTTP %{http_code}\n'], {insecure: !!t.insecure});
+  const r = curlK(req, ['-sS', '--fail-with-body', '-T', zipFile, '-w', '\nHTTP %{http_code}\n'], tlsArgs(t));
   const out = mask(`${r.stdout || ''}${r.stderr || ''}`).trim();
   if (r.status !== 0) fail(`upload failed (curl exit ${r.status}):\n${out.slice(-2000)}`);
   console.log(out.slice(-2000));

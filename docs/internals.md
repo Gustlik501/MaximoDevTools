@@ -125,23 +125,31 @@ interoperate with IBM's ES5 classes).
 - `via local`: curl with URL and headers in a temporary config file (`-K`, deleted
   afterwards), the key in the `apikey` header. PATCH/DELETE are POST with
   `x-method-override` (+ `patchtype: MERGE` for PATCH).
-- `via device`: the request runs in the Navigator window over CDP. Measured on Maximo
-  Mobile 9.2 / Navigator 9.2.115:
-  - `window.fetch` is IBM's `maximoFetch`: it always adds the device user's
-    `x-access-token`. Not used.
-  - `window.defaultFetch` is the native fetch polyfill (OkHttp, `FetchPlugin`): no CORS,
-    custom headers and JSON bodies go through, but it always sends the WebView's
-    session cookies (also with `credentials: 'omit'`).
-  - `XMLHttpRequest` is subject to CORS: only simple requests, so only
-    `GET ...?apikey=`; it carries no session.
-- So mdt sends with `defaultFetch` + `apikey` header after an identity guard: whoami
-  without a key (device user), whoami over XHR with `?apikey=` (key owner), whoami over
-  `defaultFetch` with the header, then whoami without a key again. If the XHR whoami
-  gets any HTTP answer but 200 (an invalid key is `400 BMXAA9549E`), the guard stops
-  there and the key never goes out with the session. If the header doesn't run as the
-  key owner, GETs use XHR and writes are refused. If the device session answers as
-  someone else afterwards (a session cookie replaced), mdt stops and says so. The XHR
-  whoami's answer is readable from the Navigator origin (Bela, 2026-11-17).
+- `via device`: the same curl, with the device as a network path only. Per request:
+  1. pick a device port nothing listens on (`/proc/net/tcp`, `/proc/net/tcp6`);
+  2. `adb shell "timeout 150 toybox nc -L -s 127.0.0.1 -p <dp> toybox nc <domain> <port>"`
+     as a child process: `-L` forks one `nc <domain> <port>` per incoming connection,
+     bound to the device's loopback only; mdt waits until the port shows up as listening.
+     `timeout` ends the relay even when mdt is killed without cleaning up (on Windows a
+     killed node leaves its adb child running);
+  3. `adb forward tcp:0 tcp:<dp>` (adb picks the local port);
+  4. curl with `--connect-to <domain>:<port>:127.0.0.1:<local port>`: the URL, SNI,
+     certificate name and Host header stay the server's, so TLS is end to end;
+  5. `adb forward --remove`, kill the adb shell (adbd ends the relay with it), then
+     `pkill -f` on the relay's command line in case it survived. Also on Ctrl+C.
+  `<port>` is the target's `port`, else 443/80. No app or session is involved: Maximo
+  sees the API key only (`whoami` = the key owner; without a key 403 BMXAA7901E).
+  Needs `toybox nc` (Android 14/15: toybox 0.8.12) and a device on the server's
+  network. Policy: `rest` by method, plus `device` not `off` (mdt checks it).
+- The first `via device` (2026-11-17) ran the request in the Navigator WebView over CDP.
+  `window.defaultFetch` (native, no CORS) always sends the WebView's session cookies,
+  and Maximo answered the `apikey` header as the logged-in device user, so writes were
+  refused. Replaced by the tunnel the same day.
+- TLS: `cacert` -> `--cacert <file>`, else `insecure` -> `-k`. Windows `curl.exe` 8.x
+  (Schannel) verifies against a `--cacert` PEM, revocation included (tested with
+  curl 8.21 on Bela: an internal CA, the server sends leaf + intermediate, the PEM holds
+  the root, its CRL is public). Without either: `SEC_E_UNTRUSTED_ROOT` (curl exit 60),
+  and mdt says to set `cacert` or `insecure`.
 
 ## Upload endpoints (maxdev-cli upload-app)
 

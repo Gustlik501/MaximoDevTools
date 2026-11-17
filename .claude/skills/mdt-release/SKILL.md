@@ -43,8 +43,8 @@ upload, and devices fetched a re-published 9.2.71 without a version change.
 `targets/<name>.json` (git-ignored; template `targets/example.json`): `protocol`,
 `domain`, `port`, `context` (default `maximo`), and one of `apikey` /
 `userName`+`password` / `accessToken` (MAS, needs `workspaceid`, `routingMode`).
-`insecure: true` only for self-signed test clusters. Never print or commit these
-files.
+`cacert` (PEM of an internal CA) for servers the PC doesn't trust; `insecure: true` only
+for self-signed test clusters. Never print or commit these files.
 
 API key / user+password: `PUT .../<context>/{api|oslc}/os/OSLCMAFAPPDATA?appid=<app>&action=wsmethod:uploadFile&version=<v>`.
 Access token: `POST .../graphite/configtool/packages/<app>/binary?workspaceId=..&appid=<mas-id>&version=<v>`.
