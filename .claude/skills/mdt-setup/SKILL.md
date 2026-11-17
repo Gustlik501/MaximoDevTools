@@ -1,6 +1,6 @@
 ---
 name: mdt-setup
-description: Set up a Maximo Mobile project from the MobileDevTools template - new private repo, graphite-configuration image tar into images/, Mobile/Framework/OOTB from the image, pristine app downloads into Mobile/Apps/OOTB, the customized apps into Mobile/Apps/CUSTOMIZED, build env, first commit. Also prerequisites (Node, Podman, adb) and `mdt init` / `mdt doctor` problems.
+description: Set up a Maximo project (Mobile + Manage) from the MaximoDevTools template - new private repo, graphite-configuration image tar into images/, Mobile/Framework/OOTB from the image, pristine app downloads into Mobile/Apps/OOTB, the customized apps into Mobile/Apps/CUSTOMIZED, build env, first commit. Also prerequisites (Node, Podman, adb) and `mdt init` / `mdt doctor` problems.
 ---
 
 # Setting up a project
@@ -20,21 +20,21 @@ IBM code; a project repo does, so it must be private.
    `Mobile/Framework/CUSTOMIZED`, writes `Mobile/Framework/ootb.json` (which image) and reads the
    `VITE_*` build env from the device.
 3. **Apps.** For each app, the user downloads the **pristine** app from the MAS
-   Configuration app. Then run `mdt ootb app <download.zip> --as TECHMOBILE`, which
+   Configuration app. Then run `mdt mobile ootb app <download.zip> --as TECHMOBILE`, which
    creates `Mobile/Apps/OOTB/TECHMOBILE` and copies it to CUSTOMIZED.
    - If mdt warns "not pristine?" (`*.delta.xml` files, or `src/` differs from
      `ibm-config/src/`), ask the user before going on.
    - An existing customized version replaces `Mobile/Apps/CUSTOMIZED/<APP>`. The folder
      name must match the OOTB one.
-   - Sources of what's deployed: `mdt app import <id>` (from the device, read-only)
+   - Sources of what's deployed: `mdt mobile app import <id>` (from the device, read-only)
      puts them in CUSTOMIZED.
-4. `mdt status`, then `mdt diff` (what's customized vs OOTB) and `mdt build <app>`.
+4. `mdt status`, then `mdt mobile diff` (what's customized vs OOTB) and `mdt mobile build <app>`.
 5. Suggest the first commit: `git add -A && git commit -m "Baseline ..."`, then
    `git tag ootb-<version>`. Upgrades use OOTB at the last commit as their merge base,
    so OOTB must be committed before the next IBM release is dropped in.
 
 No device? Set the build env by hand:
-`mdt env set VITE_ROUTING_MODE=subdomain VITE_MAS_DOMAIN=<host> VITE_ROOT_PATH=`.
+`mdt mobile env set VITE_ROUTING_MODE=subdomain VITE_MAS_DOMAIN=<host> VITE_ROOT_PATH=`.
 
 ## Troubleshooting
 
@@ -44,8 +44,8 @@ No device? Set the build env by hand:
 | `no OOTB yet` | the tar isn't in `images/`, or isn't graphite-configuration |
 | `image ... is not loaded and no tar in images/ contains it` | the tar that `Mobile/Framework/ootb.json` names is missing on this machine: copy it into `images/` |
 | `upgrade needs ... git repository` | `git init` + first commit |
-| adb not found (macOS/Linux) | `mdt adb update` fetches Google's platform-tools adb for this system into `mdt/platform-tools/` |
-| use another adb (scrcpy, Android Studio) | `"device": {"adb": "C:\\path\\adb.exe"}` in mdt.json wins over the bundled one; `mdt adb` shows which one is used |
+| adb not found (macOS/Linux) | `mdt device adb update` fetches Google's platform-tools adb for this system into `mdt/platform-tools/` |
+| use another adb (scrcpy, Android Studio) | `"device": {"adb": "C:\\path\\adb.exe"}` in mdt.json wins over the bundled one; `mdt device adb` shows which one is used |
 | `run-as ... failed` | the APK must be a debuggable build |
 | several devices | `--serial <id>` |
 | app missing in `mdt status` | the folder needs `src/app.xml` (`<maximo-application id=...>` or `<application id=...>`) |

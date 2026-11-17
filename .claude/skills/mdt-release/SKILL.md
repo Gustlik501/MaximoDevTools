@@ -5,7 +5,7 @@ description: Ship a Maximo Mobile app built with mdt - package a release (app bi
 
 # Releasing
 
-**Uploads change a shared server.** `mdt policy` → `uploads`: `never` = don't,
+**Uploads change a shared server.** `mdt policy` → `mobile-publish`: `never` = don't,
 tell the user the command to run themselves; `ask` = only when the user asked for
 it, always `--dry-run` first, and name the target environment before the real upload.
 Never upload debug builds (mdt refuses).
@@ -15,21 +15,21 @@ Never upload debug builds (mdt refuses).
 1. `mdt status`: no pending upgrade, no conflict markers (build refuses otherwise).
 2. Mobile/Framework/CUSTOMIZED and Mobile/Apps/CUSTOMIZED committed. `release.json` records the
    commit and whether those trees were dirty; mdt warns when they are.
-3. `mdt package <app>` creates a release build in `dist/<app>/<version>-<time>/`.
-4. Test that exact build: `mdt push <app> --release` (writes to the device: only if
+3. `mdt mobile package <app>` creates a release build in `dist/<app>/<version>-<time>/`.
+4. Test that exact build: `mdt mobile push <app> --release` (writes to the device: only if
    the user wants a device test).
-5. `mdt upload <app> --target <name> --dry-run`, then show the user the method,
+5. `mdt mobile upload <app> --target <name> --dry-run`, then show the user the method,
    URL (secrets masked) and target.
-6. `mdt upload <app> --target <name>` asks to type the app id (`--yes` skips it,
+6. `mdt mobile upload <app> --target <name>` asks to type the app id (`--yes` skips it,
    only when the user explicitly said so).
 
-`mdt publish <app> --target <name>` = 3 + 6 in one go.
+`mdt mobile publish <app> --target <name>` = 3 + 6 in one go.
 
 ## What's in a release
 
 | file | use |
 |---|---|
-| `<app>__ver-<version>.zip` | app binary (Vite build + app-source.zip, framework compiled in). This is what `mdt upload` sends |
+| `<app>__ver-<version>.zip` | app binary (Vite build + app-source.zip, framework compiled in). This is what `mdt mobile upload` sends |
 | `<APP>.zip` (e.g. `TECHMOBILE.zip`) | sources in the MAS Configuration app's upload layout (`TECHMOBILE/...`; the pod requires the zip name to equal its upper-case app name). Uploaded there, the **pod rebuilds with its own framework**: framework edits are lost unless the pod runs a patched image |
 | `app-source.zip` | raw project archive, same as inside the binary |
 | `release.json` | app/version, image id + OOTB versions, customized framework files, git commit + dirty flag, sha256 of every artifact |
@@ -58,7 +58,7 @@ Needed only when people also publish from the MAS Configuration app: that pod
 builds with the image's framework.
 
 ```
-mdt image build --save        # FROM the IBM image + Mobile/Framework/CUSTOMIZED's changes, compiled; verified by sha256
+mdt mobile image build --save        # FROM the IBM image + Mobile/Framework/CUSTOMIZED's changes, compiled; verified by sha256
 ```
 
 Result: tag `localhost/mdt/graphite-configuration:<version>-mdt.<time>`, a
@@ -67,4 +67,4 @@ docker-archive tar in `dist/images/`, the build context in `.mdt/image-build/`
 user's call and isn't done by mdt: MAS pins the image by digest and the operator
 reconciles the deployment, so it needs the override mechanism of their MAS version.
 IBM support doesn't cover a modified framework. After every Maximo update: the
-`mdt-upgrade` skill, then `mdt image build` again on the new image.
+`mdt-upgrade` skill, then `mdt mobile image build` again on the new image.

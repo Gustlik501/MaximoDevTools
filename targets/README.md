@@ -1,6 +1,6 @@
 # targets/
 
-Maximo environments for `mdt upload` / `mdt publish` and `mdt rest`: one JSON file per
+Maximo environments for `mdt mobile upload` / `mdt mobile publish` and `mdt rest`: one JSON file per
 environment, `targets/<name>.json`. They hold credentials and are git-ignored
 (only `example.json` and this README are tracked). mdt masks secrets in everything it
 prints; don't paste a key into chat or a commit either.

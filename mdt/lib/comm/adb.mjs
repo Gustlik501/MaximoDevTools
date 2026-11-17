@@ -1,11 +1,11 @@
 // adb for mdt. Order: mdt.json device.adb (explicit) > mdt/platform-tools/<os>/
-// (Google's platform-tools, `mdt adb update`) > an installed adb (PATH, a running
+// (Google's platform-tools, `mdt device adb update`) > an installed adb (PATH, a running
 // server, the Android SDK).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {P, TOOL_DIR, curlExe, fail, info, ok, rel, tarExe, warn} from './util.mjs';
+import {P, TOOL_DIR, curlExe, fail, info, ok, rel, tarExe, warn} from '../util.mjs';
 
 const REPO = 'https://dl.google.com/android/repository/';
 const INDEX = `${REPO}repository2-3.xml`; // the index Android Studio's SDK manager reads
@@ -144,7 +144,7 @@ function unpack(zip, dir) {
   if (r.error || r.status !== 0) fail(`could not unpack ${path.basename(zip)} with ${cmd}: ${(r.stderr || r.error?.message || '').trim()}`);
 }
 
-/** mdt adb update: Google's platform-tools -> mdt/platform-tools/<os>/ (only adb). */
+/** mdt device adb update: Google's platform-tools -> mdt/platform-tools/<os>/ (only adb). */
 export function updateAdb(opt = {}) {
   const present = OSES.filter(o => fs.existsSync(exe(o)));
   const oses = opt.os === 'all' ? OSES : typeof opt.os === 'string' ? opt.os.split(',') : [...new Set([HOST_OS, ...present].filter(Boolean))];

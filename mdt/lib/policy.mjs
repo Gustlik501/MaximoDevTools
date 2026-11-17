@@ -11,37 +11,75 @@ import {ROOT} from './util.mjs';
 
 export const POLICY_FILES = [path.join(ROOT, 'AGENTS.md'), path.join(ROOT, 'AGENTS.local.md')];
 
+// Manage parts with their own import override key manage-import-<part>. A new part
+// (app XML, security, ...) is one entry here.
+export const MANAGE_PARTS = ['scripts'];
+
+const IMPORT_LEVELS = ['never', 'ask', 'auto'];
+
 export const LEVELS = {
-  device: ['off', 'read-only', 'ask', 'auto'], // install/reload/restart on the device
+  // communicators: move data to and from an environment
+  device: ['off', 'read-only', 'ask', 'auto'], // push/reload/restore/restart on the device
   'device-ui': ['off', 'read-only', 'ask', 'auto'], // driving the app: tap, type, key, eval
   'device-data': ['ask', 'auto'], // saving/submitting/syncing records while driving (agent behavior)
-  framework: ['read-only', 'ask', 'auto'], // edits under Mobile/Framework/CUSTOMIZED
-  apps: ['read-only', 'ask', 'auto'], // edits under Mobile/Apps/CUSTOMIZED
-  uploads: ['never', 'ask'], // mdt upload/publish, registry pushes
-  rest: ['off', 'read-only', 'ask', 'auto'] // mdt rest: GET = read, anything else = write
+  rest: ['off', 'read-only', 'ask', 'auto'], // Maximo REST: GET = read, anything else = write
+  // configuration parts: folders in git
+  'mobile-framework': ['read-only', 'ask', 'auto'], // edits under Mobile/Framework/CUSTOMIZED
+  'mobile-apps': ['read-only', 'ask', 'auto'], // edits under Mobile/Apps/CUSTOMIZED
+  'mobile-publish': ['never', 'ask'], // mdt mobile upload/publish, registry pushes
+  manage: ['read-only', 'ask', 'auto'], // edits under Manage/
+  'manage-import': IMPORT_LEVELS, // writing any Manage part to a server
+  ...Object.fromEntries(MANAGE_PARTS.map(p => [`manage-import-${p}`, IMPORT_LEVELS])) // optional; unset = manage-import
 };
 
-export const DEFAULTS = {device: 'ask', 'device-ui': 'ask', 'device-data': 'ask', framework: 'ask', apps: 'auto', uploads: 'ask', rest: 'read-only'};
+/** keys that may stay unset (they fall back to another key) */
+export const OPTIONAL = Object.fromEntries(MANAGE_PARTS.map(p => [`manage-import-${p}`, 'manage-import']));
 
-export function parseBlock(text) {
+/** old key names, still read; `mdt policy set` writes the new ones */
+export const ALIASES = {framework: 'mobile-framework', apps: 'mobile-apps', uploads: 'mobile-publish'};
+
+export const DEFAULTS = {
+  device: 'ask',
+  'device-ui': 'ask',
+  'device-data': 'ask',
+  rest: 'read-only',
+  'mobile-framework': 'ask',
+  'mobile-apps': 'auto',
+  'mobile-publish': 'ask',
+  manage: 'auto',
+  'manage-import': 'ask'
+};
+
+/** the mdt-policy block of a file: {key: level} with new key names. aliasesUsed collects old names found. */
+export function parseBlock(text, aliasesUsed = []) {
   const m = String(text).match(/```mdt-policy\s*\n([\s\S]*?)```/);
   if (!m) return null;
   const out = {};
+  const viaAlias = {};
   for (const line of m[1].split(/\r?\n/)) {
     const l = line.replace(/#.*/, '').trim();
     const kv = l.match(/^([a-z-]+)\s*:\s*([a-z-]+)$/);
-    if (kv && LEVELS[kv[1]] && LEVELS[kv[1]].includes(kv[2])) out[kv[1]] = kv[2];
+    if (!kv) continue;
+    const key = ALIASES[kv[1]] || kv[1];
+    if (!LEVELS[key] || !LEVELS[key].includes(kv[2])) continue;
+    if (ALIASES[kv[1]]) {
+      viaAlias[key] = kv[2];
+      aliasesUsed.push(kv[1]);
+    } else out[key] = kv[2];
   }
-  return out;
+  return {...viaAlias, ...out}; // the new name wins over an old one in the same file
 }
 
 export function loadPolicy() {
   const policy = {...DEFAULTS};
   const sources = {};
+  const aliases = [];
   for (const k of Object.keys(policy)) sources[k] = 'default';
   for (const f of POLICY_FILES) {
     if (!fs.existsSync(f)) continue;
-    const b = parseBlock(fs.readFileSync(f, 'utf8')) || {};
+    const used = [];
+    const b = parseBlock(fs.readFileSync(f, 'utf8'), used) || {};
+    for (const old of used) aliases.push({file: path.basename(f), old, key: ALIASES[old]});
     for (const [k, v] of Object.entries(b)) {
       policy[k] = v;
       sources[k] = path.basename(f);
@@ -52,13 +90,15 @@ export function loadPolicy() {
     policy['device-ui'] = cap;
     sources['device-ui'] = `capped by device: ${policy.device}`;
   }
-  return {policy, sources};
+  return {policy, sources, aliases};
 }
 
+/** changes: {key: level | null}; null removes the key from AGENTS.local.md. Old key names there are rewritten. */
 export function writeLocalPolicy(changes) {
   const file = POLICY_FILES[1];
   const current = fs.existsSync(file) ? parseBlock(fs.readFileSync(file, 'utf8')) || {} : {};
   const next = {...current, ...changes};
+  for (const [k, v] of Object.entries(next)) if (v === null) delete next[k];
   const body = Object.entries(next)
     .map(([k, v]) => `${k}: ${v}`)
     .join('\n');
@@ -71,70 +111,93 @@ export function writeLocalPolicy(changes) {
 
 // ---------------------------------------------------------------- classification
 
-// mdt subcommand -> category
+// `mdt <namespace> <command>` -> category. The old top-level forms (mdt push, mdt tap,
+// ...) only print "moved: use mdt ..." and are not classified.
 const MDT_CLASSES = {
-  device: 'device-read',
-  backup: 'device-read',
-  screenshot: 'device-read',
-  ui: 'device-read',
-  wait: 'device-read',
-  scroll: 'device-read',
-  state: 'device-read',
-  console: 'device-read',
-  logcat: 'device-read',
-  push: 'device-write',
-  deploy: 'device-write',
-  restore: 'device-write',
-  reload: 'device-write',
-  tap: 'device-ui',
-  type: 'device-ui',
-  key: 'device-ui',
-  eval: 'device-ui',
-  upload: 'upload',
-  publish: 'upload',
-  ootb: 'ootb-write',
-  upgrade: 'upgrade'
+  'device status': 'device-read',
+  'device ui': 'device-read',
+  'device wait': 'device-read',
+  'device scroll': 'device-read',
+  'device state': 'device-read',
+  'device console': 'device-read',
+  'device logcat': 'device-read',
+  'device screenshot': 'device-read',
+  'device tap': 'device-ui',
+  'device type': 'device-ui',
+  'device key': 'device-ui',
+  'device eval': 'device-ui',
+  'mobile backup': 'device-read',
+  'mobile push': 'device-write',
+  'mobile deploy': 'device-write',
+  'mobile restore': 'device-write',
+  'mobile reload': 'device-write',
+  'mobile upload': 'mobile-publish',
+  'mobile publish': 'mobile-publish',
+  'mobile ootb': 'ootb-write',
+  'mobile upgrade': 'upgrade',
+  'manage export': 'manage-export',
+  'manage diff': 'rest-read'
 };
 
-// options of mdt rest that take a value (skipped when looking for the method)
-const REST_VALUE_OPTS = /^--(target|data|action|properties|via|serial)$/;
+// mdt options that take a value (as mdt parses them), so `--serial X device tap` still finds `device tap`
+const VALUE_OPT = /^--(packages|name|tag|save|out|target|release|serial|as|to|base|app|selector|text|nth|xy|seconds|timeout|lines|grep|limit|text-limit|id|os|channel|data|action|properties|via)$/;
+
+/** the words of an mdt command line without its options (and their values) */
+function positionals(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (!a.startsWith('--')) out.push(a);
+    else if (!a.includes('=') && VALUE_OPT.test(a) && args[i + 1] !== undefined && !String(args[i + 1]).startsWith('--')) i++;
+  }
+  return out;
+}
 
 /** mdt rest: GET = read; any other method, or --action, = write */
 function classifyRest(args) {
-  let method = null;
-  for (let i = 1; i < args.length && !method; i++) {
-    const a = String(args[i]);
-    if (REST_VALUE_OPTS.test(a)) i++;
-    else if (!a.startsWith('--')) method = a.toUpperCase();
-  }
+  const method = positionals(args)[1];
   if (!method) return null; // usage only
   const action = args.some(a => /^--action(=|$)/.test(String(a)));
-  return method === 'GET' && !action ? 'rest-read' : 'rest-write';
+  return method.toUpperCase() === 'GET' && !action ? 'rest-read' : 'rest-write';
 }
 
 /** Category of one mdt invocation: args = everything after `mdt`. */
 export function classifyMdt(args) {
-  const [sub, sub2] = args;
+  const [ns, cmd, sub] = positionals(args).map(s => s.toLowerCase());
   const dry = args.includes('--dry-run');
-  if (sub === 'rest') return dry ? null : classifyRest(args);
-  if (sub === 'policy' && sub2 === 'set') return 'policy-change';
-  if (sub === 'app' && sub2 === 'import') return 'device-read';
-  if (sub === 'env' && sub2 === 'detect') return 'device-read';
-  if (sub === 'upgrade' && dry) return null;
-  if (sub === 'console' && args.includes('--reload')) return 'device-write';
-  const cls = MDT_CLASSES[sub];
+  if (ns === 'rest') return dry ? null : classifyRest(args);
+  if (ns === 'policy' && cmd === 'set') return 'policy-change';
+  if (ns === 'mobile' && cmd === 'app') return sub === 'import' ? 'device-read' : null;
+  if (ns === 'mobile' && cmd === 'env') return sub === 'detect' ? 'device-read' : null;
+  if (ns === 'mobile' && cmd === 'upgrade' && dry) return null;
+  if (ns === 'device' && cmd === 'console' && args.includes('--reload')) return 'device-write';
+  // a dry run reads the server only
+  if (ns === 'manage' && cmd === 'import') return dry ? 'rest-read' : `manage-import:${sub || ''}`;
+  const cls = MDT_CLASSES[`${ns} ${cmd}`];
   if (!cls) return null;
-  if (dry && (cls === 'device-write' || cls === 'upload')) return cls === 'upload' ? null : 'device-read';
+  if (dry && cls === 'device-write') return 'device-read';
+  if (dry && cls === 'mobile-publish') return null;
   return cls;
 }
 
-/** What the policy says about a category: {level, decision: allow|ask|deny|null, reason} */
+/** the stricter of two decisions (the first one on a tie) */
+const strictest = (a, b) => (RANK[b.decision] > RANK[a.decision] ? b : a);
+
+/** What the policy says about a category: {key, level, decision: allow|ask|deny|null} */
 export function decide(policy, cls) {
   const how = (key, map) => {
     const level = policy[key];
     const decision = map[level];
     return {key, level, decision};
   };
+  const write = {'read-only': 'deny', ask: 'ask', auto: 'allow'};
+  if (String(cls).startsWith('manage-import')) {
+    // writing a Manage part to a server needs both: the part (manage-import-<part>, else
+    // manage-import) and the communicator (rest). The stricter one decides.
+    const part = String(cls).split(':')[1];
+    const key = part && policy[`manage-import-${part}`] ? `manage-import-${part}` : 'manage-import';
+    return strictest(how(key, {never: 'deny', ask: 'ask', auto: 'allow'}), decide(policy, 'rest-write'));
+  }
   switch (cls) {
     case 'device-read':
       return how('device', {off: 'deny', 'read-only': 'allow', ask: 'allow', auto: 'allow'});
@@ -142,30 +205,31 @@ export function decide(policy, cls) {
       return how('device', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
     case 'device-ui':
       return how('device-ui', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
-    case 'framework-write':
-      return how('framework', {'read-only': 'deny', ask: 'ask', auto: 'allow'});
-    case 'apps-write':
-      return how('apps', {'read-only': 'deny', ask: 'ask', auto: 'allow'});
-    case 'upload':
-      return how('uploads', {never: 'deny', ask: 'ask'});
+    case 'mobile-framework-write':
+      return how('mobile-framework', write);
+    case 'mobile-apps-write':
+      return how('mobile-apps', write);
+    case 'manage-write':
+      return how('manage', write);
+    case 'mobile-publish':
+    case 'registry-push':
+      return how('mobile-publish', {never: 'deny', ask: 'ask'});
     case 'rest-read':
       return how('rest', {off: 'deny', 'read-only': 'allow', ask: 'allow', auto: 'allow'});
     case 'rest-write':
       return how('rest', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
+    case 'manage-export':
+      // reads Maximo (rest), writes Manage/ (manage)
+      return strictest(decide(policy, 'rest-read'), decide(policy, 'manage-write'));
     case 'policy-change':
       return {key: 'policy', level: 'user-only', decision: 'ask'};
     case 'ootb-write':
       return {key: 'ootb', level: 'pristine', decision: 'ask'};
-    case 'upgrade': {
+    case 'upgrade':
       // writes Mobile/Framework/CUSTOMIZED and Mobile/Apps/CUSTOMIZED
-      const f = decide(policy, 'framework-write');
-      const a = decide(policy, 'apps-write');
-      return RANK[f.decision] >= RANK[a.decision] ? f : a;
-    }
+      return strictest(decide(policy, 'mobile-framework-write'), decide(policy, 'mobile-apps-write'));
     case 'adb-risky':
       return how('device', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'ask'});
-    case 'registry-push':
-      return how('uploads', {never: 'deny', ask: 'ask'});
     default:
       return {decision: null};
   }
@@ -187,11 +251,12 @@ export function classifyPathAll(file, cwd = ROOT) {
   if (PROTECTED.includes(p)) return ['policy-change'];
   const within = base => p === `${ROOT_N}/${base}` || p.startsWith(`${ROOT_N}/${base}/`);
   if (within('mobile/framework/ootb') || p === `${ROOT_N}/mobile/framework/ootb.json` || within('mobile/apps/ootb')) return ['ootb-write'];
-  if (within('mobile/framework/customized')) return ['framework-write'];
-  if (within('mobile/apps/customized')) return ['apps-write'];
-  if (p === `${ROOT_N}/mobile/framework`) return ['ootb-write', 'framework-write'];
-  if (p === `${ROOT_N}/mobile/apps`) return ['ootb-write', 'apps-write'];
-  if (p === `${ROOT_N}/mobile`) return ['ootb-write', 'framework-write', 'apps-write'];
+  if (within('mobile/framework/customized')) return ['mobile-framework-write'];
+  if (within('mobile/apps/customized')) return ['mobile-apps-write'];
+  if (within('manage')) return ['manage-write'];
+  if (p === `${ROOT_N}/mobile/framework`) return ['ootb-write', 'mobile-framework-write'];
+  if (p === `${ROOT_N}/mobile/apps`) return ['ootb-write', 'mobile-apps-write'];
+  if (p === `${ROOT_N}/mobile`) return ['ootb-write', 'mobile-framework-write', 'mobile-apps-write'];
   return [];
 }
 
@@ -448,16 +513,18 @@ export function decideToolCall(toolName, input, policy) {
     'device-write': 'installing/reloading on the device',
     'device-ui': 'driving the app UI on the device',
     'adb-risky': 'a raw adb command that can lose device data (uninstall, pm clear, rm, settings, reboot)',
-    'framework-write': 'changing framework sources (Mobile/Framework/CUSTOMIZED)',
-    'apps-write': 'changing app sources (Mobile/Apps/CUSTOMIZED)',
-    'ootb-write': "changing IBM's pristine sources (OOTB: only via mdt ootb during an upgrade)",
+    'mobile-framework-write': 'changing framework sources (Mobile/Framework/CUSTOMIZED)',
+    'mobile-apps-write': 'changing app sources (Mobile/Apps/CUSTOMIZED)',
+    'manage-write': 'changing Manage configuration files (Manage/)',
+    'ootb-write': "changing IBM's pristine sources (OOTB: only via mdt mobile ootb during an upgrade)",
     upgrade: 'merging a new IBM release into CUSTOMIZED',
-    upload: 'uploading to a Maximo server',
+    'mobile-publish': 'uploading an app to a Maximo server',
     'rest-read': 'reading from Maximo over REST',
     'rest-write': 'writing to Maximo over REST',
+    'manage-export': 'exporting from Maximo into Manage/',
     'registry-push': 'pushing an image to a registry',
     'policy-change': "changing the agent policy or its enforcement (user's call)"
-  }[best.cls];
+  }[best.cls] || (String(best.cls).startsWith('manage-import') ? `writing Manage ${String(best.cls).split(':')[1] || 'configuration'} to Maximo` : best.cls);
   const reason =
     best.decision === 'deny'
       ? `mdt policy: ${what} is blocked (${best.key}: ${best.level}). ${advice}`

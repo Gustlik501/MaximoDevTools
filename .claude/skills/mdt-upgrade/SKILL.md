@@ -1,30 +1,30 @@
 ---
 name: mdt-upgrade
-description: Bring a Maximo Mobile project onto a new IBM release - replace Mobile/Framework/OOTB from a new graphite-configuration image and Mobile/Apps/OOTB from new pristine app downloads, run the three-way merge into CUSTOMIZED (mdt upgrade), resolve conflicts in JS and app.xml, rebuild, test, commit and tag. Use when Maximo/MAS was updated, a new image or new app sources arrived, or upgrade conflicts need resolving.
+description: Bring a Maximo Mobile project onto a new IBM release - replace Mobile/Framework/OOTB from a new graphite-configuration image and Mobile/Apps/OOTB from new pristine app downloads, run the three-way merge into CUSTOMIZED (mdt mobile upgrade), resolve conflicts in JS and app.xml, rebuild, test, commit and tag. Use when Maximo/MAS was updated, a new image or new app sources arrived, or upgrade conflicts need resolving.
 ---
 
 # Upgrading to a new IBM release
 
 Merge base = **OOTB as of the last commit**. The new release is dropped into OOTB
-(working tree, not committed), and `mdt upgrade` merges the difference into CUSTOMIZED
+(working tree, not committed), and `mdt mobile upgrade` merges the difference into CUSTOMIZED
 file by file.
 
 ## Steps
 
-1. Precondition: everything committed (`git status` clean). `mdt upgrade` refuses
+1. Precondition: everything committed (`git status` clean). `mdt mobile upgrade` refuses
    while CUSTOMIZED has uncommitted changes; otherwise the merge result couldn't be
    reviewed or undone.
 2. Drop in the new OOTB. Don't commit yet.
-   - Framework: `mdt ootb framework images/<new>.tar` replaces Mobile/Framework/OOTB +
+   - Framework: `mdt mobile ootb framework images/<new>.tar` replaces Mobile/Framework/OOTB +
      `Mobile/Framework/ootb.json`, so later builds use the new image.
-   - Each app: `mdt ootb app <new pristine download>.zip --as <FOLDER>`. Mention any
+   - Each app: `mdt mobile ootb app <new pristine download>.zip --as <FOLDER>`. Mention any
      "not pristine?" warnings to the user.
-3. `mdt upgrade --dry-run`: read the summary and `.mdt/upgrade/<time>/REPORT.md`, and
+3. `mdt mobile upgrade --dry-run`: read the summary and `.mdt/upgrade/<time>/REPORT.md`, and
    tell the user what will happen (conflict count, files).
-4. `mdt upgrade` writes CUSTOMIZED (policy: `framework` + `apps`).
+4. `mdt mobile upgrade` writes CUSTOMIZED (policy: `mobile-framework` + `mobile-apps`).
 5. Resolve each conflict (the next section), then `mdt status` (no markers left) and
-   `mdt diff` (sanity check: customizations still there, nothing unexpected).
-6. `mdt build <app> --debug` for every app (refused while markers remain or OOTB is
+   `mdt mobile diff` (sanity check: customizations still there, nothing unexpected).
+6. `mdt mobile build <app> --debug` for every app (refused while markers remain or OOTB is
    unmerged), then test (the `mdt-test` skill, within the device policy).
 7. Suggest: `git add -A && git commit -m "Upgrade to <version>"` and `git tag ootb-<version>`.
    The commit shows IBM's changes (OOTB) and the merged result (CUSTOMIZED) side by side.

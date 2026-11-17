@@ -5,8 +5,8 @@ Put the IBM `mas/graphite-configuration` image here as a `docker save` tar
 
 - `mdt init` (first time) extracts `Mobile/Framework/OOTB` from the newest tar here and
   records it in `Mobile/Framework/ootb.json`; builds use that image.
-- When Maximo is updated: copy the new tar in, `mdt ootb framework images/<new>.tar`,
-  then `mdt upgrade` (see the README, "Maximo update"). Old tars can go once the
+- When Maximo is updated: copy the new tar in, `mdt mobile ootb framework images/<new>.tar`,
+  then `mdt mobile upgrade` (see the README, "Maximo update"). Old tars can go once the
   upgrade is committed.
 - Tars are git-ignored (3.5 GB each). On another machine, copy the tar that
   `Mobile/Framework/ootb.json` names into `images/`; mdt loads it into Podman when needed.

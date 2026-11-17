@@ -10,9 +10,11 @@
   to do and why before the call.
 - Run mdt with `.\mdt.cmd` (PowerShell) or `./mdt.sh` (Git Bash). Don't call podman
   by hand with `/container/paths` from Git Bash (MSYS rewrites them).
-- Builds take about 30 s (release) or 70 s (debug); run them in the background
-  when you have other work.
-- Screenshots: `mdt screenshot` prints a PNG path; open it with the Read tool to see it.
+- Commands are `mdt <namespace> <command>` (`mobile`, `device`, `manage`, `rest`);
+  `mdt help <namespace>` lists them.
+- Builds (`mdt mobile build`) take about 30 s (release) or 70 s (debug); run them in the
+  background when you have other work.
+- Screenshots: `mdt device screenshot` prints a PNG path; open it with the Read tool to see it.
 
 ## Skills
 

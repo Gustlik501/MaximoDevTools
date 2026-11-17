@@ -1,7 +1,7 @@
 
 /* mdt test hook (debug builds only): appended to maximo-js-api's compiled
    app/AppSwitcher.js inside the build container. Exposes the running
-   Application as window.__mdt.app so `mdt state` / `mdt eval` can inspect
+   Application as window.__mdt.app so `mdt device state` / `mdt device eval` can inspect
    pages and datasources. Not part of your framework edits or of releases. */
 ;(function () {
   try {

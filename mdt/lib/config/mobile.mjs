@@ -6,7 +6,7 @@
 //   ours   = CUSTOMIZED
 import fs from 'node:fs';
 import path from 'node:path';
-import {checkEngine, containerRun, imageExists, imageIdFromTar, inspectImage, loadImage} from './container.mjs';
+import {checkEngine, containerRun, imageExists, imageIdFromTar, inspectImage, loadImage} from '../container.mjs';
 import {
   DEFAULT_PACKAGES,
   P,
@@ -28,7 +28,7 @@ import {
   tarExe,
   walk,
   warn
-} from './util.mjs';
+} from '../util.mjs';
 
 export const fwMeta = () => readJson(P.fwMeta);
 
@@ -66,7 +66,7 @@ export function ensureImage(cfg, id) {
 
 export function buildImage(cfg) {
   const meta = fwMeta();
-  if (!meta) fail('no Mobile/Framework/OOTB yet: put the graphite-configuration tar into images/ and run mdt init (or mdt ootb framework)');
+  if (!meta) fail('no Mobile/Framework/OOTB yet: put the graphite-configuration tar into images/ and run mdt init (or mdt mobile ootb framework)');
   ensureImage(cfg, meta.image);
   return meta;
 }
@@ -131,14 +131,14 @@ export function importFrameworkOotb(cfg, tarArg, {packages} = {}) {
   }
   info(`Mobile/Framework/OOTB = graphite-configuration ${meta.version}-${meta.release}, maximo-js-api ${im.tools['maximo-js-api']}`);
   if (fresh.length) info(`Mobile/Framework/CUSTOMIZED/${fresh.join(', ')} created as a copy of OOTB`);
-  if (old && old.image !== meta.image) warn('Mobile/Framework/OOTB changed: run mdt upgrade to merge it into Mobile/Framework/CUSTOMIZED');
+  if (old && old.image !== meta.image) warn('Mobile/Framework/OOTB changed: run mdt mobile upgrade to merge it into Mobile/Framework/CUSTOMIZED');
   return meta;
 }
 
 /** Mobile/Apps/OOTB/<FOLDER> := a pristine app download (zip or folder). */
 export function importAppOotb(src, {as} = {}) {
   src = path.resolve(src || '');
-  if (!fs.existsSync(src)) fail('usage: mdt ootb app <download.zip | folder> [--as FOLDER]');
+  if (!fs.existsSync(src)) fail('usage: mdt mobile ootb app <download.zip | folder> [--as FOLDER]');
   const stage = path.join(P.tmp, `app-${stamp()}`);
   fs.mkdirSync(stage, {recursive: true});
   if (fs.statSync(src).isDirectory()) fs.cpSync(src, stage, {recursive: true, filter: s => !/[\\/](\.git|node_modules|build|coverage)$/.test(s)});
@@ -294,7 +294,7 @@ export function upgradePending() {
   if (!pend.length) return null;
   const st = readJson(statePath());
   if (st && st.ootbHash === ootbHash()) return null;
-  return `OOTB has ${pend.length} file(s) changed since the last commit that are not merged into CUSTOMIZED: run mdt upgrade (or git checkout the OOTB folders)`;
+  return `OOTB has ${pend.length} file(s) changed since the last commit that are not merged into CUSTOMIZED: run mdt mobile upgrade (or git checkout the OOTB folders)`;
 }
 
 // ---------------------------------------------------------------- upgrade (three-way merge)
@@ -334,7 +334,7 @@ export function upgrade(cfg, {base = 'HEAD', dryRun = false, force = false} = {}
   const firstImports = [...new Set(all.filter(p => p.initial).map(p => p.root))];
   if (firstImports.length) info(`first import, nothing to merge (commit it as the starting point): ${firstImports.join(', ')}`);
   const pend = all.filter(p => !p.initial);
-  if (!pend.length) fail(`OOTB is unchanged since ${base}: drop the new release in first (mdt ootb framework <tar>, mdt ootb app <download>)`);
+  if (!pend.length) fail(`OOTB is unchanged since ${base}: drop the new release in first (mdt mobile ootb framework <tar>, mdt mobile ootb app <download>)`);
 
   const baseLabel = git(['rev-parse', '--short', base]).stdout.trim();
   const runDir = path.join(P.upgrades, stamp());

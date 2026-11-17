@@ -16,12 +16,12 @@ Mobile/Framework/CUSTOMIZED/<package>/  the project's framework: edit here
                       Templates, XMLCanvas, Login), app/ (Shell, Router), hooks/
 ```
 
-More packages: `mdt ootb framework --packages maximo-js-api,react-components,map-component`
+More packages: `mdt mobile ootb framework --packages maximo-js-api,react-components,map-component`
 (re-extracts OOTB with the extra package and copies it to CUSTOMIZED if it's new there).
 
 ## Permission
 
-`mdt policy` → `framework`: `read-only` = don't edit, show the change as a diff;
+`mdt policy` → `mobile-framework`: `read-only` = don't edit, show the change as a diff;
 `ask` = the user approves each edit (Claude Code prompts); `auto` = edit, then report.
 Before the first framework edit, say which files you'll change and why: framework
 changes ship in every app and must be carried through every Maximo update.
@@ -31,7 +31,7 @@ changes ship in every app and must be carried through every Maximo update.
 - Prefer app-level changes when they can do the job: controllers, `AppCustomizations.js`
   and app.xml in `Mobile/Apps/CUSTOMIZED/<APP>`.
 - Find the code: Grep `Mobile/Framework/CUSTOMIZED/`. For "what does this app.xml tag render":
-  `mdt build <app> --debug`, then read `out/<app>/generated/` (the React code app.xml
+  `mdt mobile build <app> --debug`, then read `out/<app>/generated/` (the React code app.xml
   became, with its `@maximo/react-components` imports and props). Tag schemas:
   `/graphite/node_modules/@maximo/app-processor/lib/ejs/registry/<tag>.js` in the image.
 - To watch it live: a debug build + `chrome://inspect`, or the `mdt-test` skill.
@@ -53,9 +53,9 @@ changes ship in every app and must be carried through every Maximo update.
 ## Verify and review
 
 ```
-mdt status                 # CUSTOMIZED: N changed vs OOTB
-mdt diff framework --files # which files differ; patches/framework.patch has the diff
-mdt build <app> --debug    # compile errors show as [framework] ERROR <file>: ...
+mdt status                          # CUSTOMIZED: N changed vs OOTB
+mdt mobile diff framework --files   # which files differ; patches/framework.patch has the diff
+mdt mobile build <app> --debug      # compile errors show as [framework] ERROR <file>: ...
 ```
 
 To prove an edit landed, search `out/<app>/www/assets/index-*.js` for a string you added.

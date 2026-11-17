@@ -1,5 +1,5 @@
 // mdt rest: Maximo REST with a target's API key (targets/<name>.json), sent with
-// curl from the PC (like mdt upload). via device: the same curl, but the connection
+// curl from the PC (like mdt mobile upload). via device: the same curl, but the connection
 // goes through the connected device, for when only the device reaches Maximo
 // (customer VPN).
 //
@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {Device} from './device.mjs';
-import {P, c, fail, rel} from './util.mjs';
+import {P, c, fail, rel} from '../util.mjs';
 import {curlK, masker, maxauthOf, maximoBase, readTarget, secretsOf, targetNames, tlsArgs} from './target.mjs';
 
 export const METHODS = ['GET', 'POST', 'PATCH', 'DELETE'];

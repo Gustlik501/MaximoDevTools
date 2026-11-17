@@ -8,7 +8,7 @@
 // Targets live in targets/<name>.json (git-ignored, see targets/example.json; lib/target.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
-import {fail, info, ok} from './util.mjs';
+import {fail, info, ok} from '../util.mjs';
 import {curlK, masker, maxauthOf, maximoBase, secretsOf, tlsArgs} from './target.mjs';
 
 export {describeTarget, loadTarget} from './target.mjs';

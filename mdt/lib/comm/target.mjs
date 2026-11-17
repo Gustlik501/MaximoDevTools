@@ -1,11 +1,11 @@
 // Maximo targets: targets/<name>.json (git-ignored, see targets/example.json).
-// Shared by mdt upload and mdt rest: reading a target, its URLs, masking its
+// Shared by mdt mobile upload, mdt rest and mdt manage: reading a target, its URLs, masking its
 // secrets, and curl with URL + headers in a temporary config file (never on
 // the command line, where other processes could read them).
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {P, abs, curlExe, fail, readJson, rel} from './util.mjs';
+import {P, abs, curlExe, fail, readJson, rel} from '../util.mjs';
 
 /** target names: targets/*.json except example.json */
 export function targetNames() {
@@ -27,7 +27,7 @@ export function readTarget(name) {
   return {name, file, ...t};
 }
 
-/** a target for mdt upload */
+/** a target for mdt mobile upload */
 export function loadTarget(name) {
   const t = readTarget(name);
   if (!t.accessToken && !t.apikey && !(t.userName && t.password)) fail(`${t.file}: set accessToken, apikey, or userName + password`);

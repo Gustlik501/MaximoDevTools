@@ -4,6 +4,36 @@ Findings from taking apart `mas/graphite-configuration` 2.5.15-29871 and a
 debuggable Maximo Mobile 1.0.14 on Android 16. Versions move with every MAS
 update; the structure has been stable.
 
+## mdt itself
+
+```
+mdt/mdt.mjs            entry: namespaces (mobile, device, manage, rest), general commands, help
+mdt/lib/util.mjs       paths (P), logging, processes, mdt.json, app discovery
+mdt/lib/policy.mjs     agent policy: keys, AGENTS.md / AGENTS.local.md, command and path classes
+mdt/lib/container.mjs  Podman/Docker
+mdt/lib/comm/          communicators, they move data and know nothing about its content:
+                       adb.mjs, device.mjs (push, reload, backup), drive.mjs (ui, tap, ...),
+                       rest.mjs (Maximo REST, local or via the device), target.mjs, upload.mjs
+mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
+                       upgrade, image); Manage parts as manage-<part>.mjs
+mdt/agent/             policy-hook.mjs (Claude Code PreToolUse hook), claude-settings.json
+mdt/container/         scripts that run inside the graphite-configuration container
+```
+
+- Commands are `mdt <namespace> <command>`. The old top-level forms (`mdt push`, ...) fail
+  with `moved: use mdt mobile push` and are not classified by the policy.
+- The policy keys follow the same split. Communicators: `device`, `device-ui`,
+  `device-data`, `rest`. Parts: `mobile-framework`, `mobile-apps`, `mobile-publish`,
+  `manage`, `manage-import` and `manage-import-<part>` (one line in `MANAGE_PARTS`,
+  `lib/policy.mjs`, per part). A write to a server is decided by both the part and the
+  communicator, the stricter wins. The old names `framework`, `apps`, `uploads` are read
+  as aliases.
+- `classifyMdt` maps a command line to a class (`device-write`, `rest-read`,
+  `manage-import:<part>`, ...), `decide` maps a class to allow/ask/deny with the policy,
+  `classifyPathAll` does the same for paths (`Mobile/Framework/OOTB` = ootb-write,
+  `Mobile/Framework/CUSTOMIZED` = mobile-framework, `Mobile/Apps/CUSTOMIZED` = mobile-apps,
+  `Manage/` = manage). The hook and mdt's own non-interactive check use the same functions.
+
 ## The graphite-configuration image
 
 `docker save` tar, UBI8, Node 20, runs as user `wiotp`, port 9443. It's the backend
@@ -99,7 +129,7 @@ interoperate with IBM's ES5 classes).
   (`preview-middleware.js`) still expects the old CRA layout and isn't wired into
   graphite-cli 4. mdt uses run-as instead.
 
-## Driving the app (mdt ui / tap / type / state)
+## Driving the app (mdt device ui / tap / type / state)
 
 - mdt forwards `webview_devtools_remote_<pid>` to a local port, picks the Navigator
   page target and evaluates JS there. The app document is reached through
@@ -115,7 +145,7 @@ interoperate with IBM's ES5 classes).
   `mdt/container/test-hook.js` to the compiled `app/AppSwitcher.js` in the build
   container, which exposes it as `window.__mdt.app` (`currentPage`, `findDatasource()`,
   `datasource.state.{itemCount,totalCount,loading,error}`).
-- `Runtime.enable` replays earlier console messages, so `mdt console` also shows
+- `Runtime.enable` replays earlier console messages, so `mdt device console` also shows
   errors from app start.
 - `screencap` is black while the screen is off (`dumpsys power` → `mWakefulness`),
   and `Page.captureScreenshot` hangs then. DOM, state and console work regardless.
@@ -160,7 +190,7 @@ interoperate with IBM's ES5 classes).
   header `x-access-token`. `<mas-id>` is the `mas-id` attribute of app.xml (`manage`).
 - `<v>` is the raw app.xml version (`9.2.71.0`), which also names the zip.
 - `upload-app --skip-zip` doesn't work: its argument check only looks at the first
-  CLI argument, so it always re-packages. `mdt upload` sends the packaged zip itself.
+  CLI argument, so it always re-packages. `mdt mobile upload` sends the packaged zip itself.
 - The Configuration app's own upload accepts single source files or `<APP>.zip`
   containing `<APP>/...` (the project; the name must equal the pod's app name, the
   upper-case app id as in its downloads: `TECHMOBILE.zip`). It unzips into
@@ -172,7 +202,7 @@ interoperate with IBM's ES5 classes).
 
 ## Upgrades: OOTB / CUSTOMIZED merge
 
-- `mdt upgrade` merges per file with base = `git show <base>:<OOTB path>` (default HEAD),
+- `mdt mobile upgrade` merges per file with base = `git show <base>:<OOTB path>` (default HEAD),
   theirs = OOTB in the working tree, ours = CUSTOMIZED, using
   `git merge-file -p --diff3`. Text is compared and merged with CRLF normalized to LF.
   An OOTB tree with no files at the base counts as a first import, not an upgrade.
@@ -186,7 +216,7 @@ interoperate with IBM's ES5 classes).
   lines differ textually). So mdt uses it only as a second opinion for conflicting XML.
   In a test, it correctly combined an IBM attribute and a customer attribute added to
   the same element, where the text merge conflicted.
-- Guards: `mdt build` refuses while OOTB differs from HEAD without a recorded merge
+- Guards: `mdt mobile build` refuses while OOTB differs from HEAD without a recorded merge
   (`.mdt/upgrade/state.json` holds a hash of the merged OOTB), and while
   `<<<<<<<`/`>>>>>>>` markers exist in CUSTOMIZED.
 - maxdev-cli loads `@maximo/maximo-js-api` in Node (`build/commonjs`) while generating the

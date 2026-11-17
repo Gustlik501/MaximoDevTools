@@ -1,22 +1,27 @@
 #!/usr/bin/env node
 /*
- * mdt - Maximo Mobile dev toolkit. See README.md (usage) and docs/internals.md
- * (how the IBM image, the build and the device fit together).
+ * mdt - Maximo Dev Tools: Maximo Mobile and Manage configuration in git. See README.md
+ * (usage) and docs/internals.md (how the IBM image, the build, the device and Maximo fit together).
  *
- * Requires Node >= 22, Podman (or Docker), git, curl. adb ships in mdt/platform-tools (mdt adb update).
+ *   mdt mobile ...    Mobile/Framework, Mobile/Apps: build, push, package, upload, upgrade (lib/config/mobile.mjs)
+ *   mdt device ...    the connected device: status, ui, tap, type, ... (lib/comm/device.mjs, drive.mjs, adb.mjs)
+ *   mdt manage ...    Manage/: export, diff, import per part (lib/config/manage-*.mjs)
+ *   mdt rest ...      Maximo REST with a target's API key (lib/comm/rest.mjs)
+ *
+ * Requires Node >= 22, Podman (or Docker), git, curl. adb ships in mdt/platform-tools (mdt device adb update).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import * as proj from './lib/project.mjs';
+import * as proj from './lib/config/mobile.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
-import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/device.mjs';
-import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/adb.mjs';
-import {describeTarget, loadTarget, uploadZip} from './lib/upload.mjs';
-import {targetNames, targetSummary} from './lib/target.mjs';
-import {prepareRest, sendRest} from './lib/rest.mjs';
-import * as drive from './lib/drive.mjs';
-import {LEVELS, POLICY_FILES, classifyMdt, decide, loadPolicy, writeLocalPolicy} from './lib/policy.mjs';
+import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
+import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
+import {describeTarget, loadTarget, uploadZip} from './lib/comm/upload.mjs';
+import {targetNames, targetSummary} from './lib/comm/target.mjs';
+import {prepareRest, sendRest} from './lib/comm/rest.mjs';
+import * as drive from './lib/comm/drive.mjs';
+import {ALIASES, LEVELS, OPTIONAL, POLICY_FILES, classifyMdt, decide, loadPolicy, writeLocalPolicy} from './lib/policy.mjs';
 import {
   APP_ID_RE,
   MdtError,
@@ -71,7 +76,7 @@ function doctor(cfg, {quiet = false} = {}) {
   add('curl', curl.status === 0, (curl.stdout || 'missing').split('\n')[0].trim());
   const found = resolveAdb(cfg);
   const adb = found?.path || null;
-  add('adb', !!adb, adb ? `${adb} (${found.from}, ${adbVersion(adb) || 'does not run'})` : 'not found: mdt adb update (only needed for device commands)');
+  add('adb', !!adb, adb ? `${adb} (${found.from}, ${adbVersion(adb) || 'does not run'})` : 'not found: mdt device adb update (only needed for device commands)');
   if (adb) {
     const devs = new Device({...cfg, device: {...cfg.device, adb}}).devices();
     add('device', devs.length > 0, devs.length ? devs.join(', ') : 'none connected');
@@ -107,7 +112,7 @@ async function cmdInit(cfg, {opt}) {
         info(`build env from ${det.appId} on the device: ${Object.entries(det.env).map(([k, v]) => `${k}=${v}`).join(' ')}`);
       }
     } catch (e) {
-      info(`build env not read from a device (${e.message.split('\n')[0]}); set it with mdt env set if needed`);
+      info(`build env not read from a device (${e.message.split('\n')[0]}); set it with mdt mobile env set if needed`);
     }
   }
   saveCfg(cfg);
@@ -126,7 +131,7 @@ function cmdStatus(cfg) {
   }
   console.log(c.bold('Mobile/Apps'));
   const apps = Object.values(listApps());
-  if (!apps.length) console.log('  none: mdt ootb app <MAF Configuration download> (creates OOTB + CUSTOMIZED)');
+  if (!apps.length) console.log('  none: mdt mobile ootb app <MAF Configuration download> (creates OOTB + CUSTOMIZED)');
   for (const a of apps) {
     const t = proj.trees().find(x => x.name === a.id);
     const cmp = a.ootb && a.cust ? proj.compareTree(t) : null;
@@ -144,9 +149,9 @@ function cmdStatus(cfg) {
   if (conflicts.length) console.log(c.red(`\nunresolved conflict markers in ${conflicts.length} file(s):\n  ${conflicts.slice(0, 20).join('\n  ')}`));
   console.log(c.bold('\nbuild env'));
   const env = Object.entries(cfg.buildEnv);
-  console.log(env.length ? env.map(([k, v]) => `  ${k}=${v}`).join('\n') : '  (none: mdt env detect | mdt env set VITE_MAS_DOMAIN=...)');
+  console.log(env.length ? env.map(([k, v]) => `  ${k}=${v}`).join('\n') : '  (none: mdt mobile env detect | mdt mobile env set VITE_MAS_DOMAIN=...)');
   const targets = targetNames();
-  console.log(c.bold('targets') + c.dim('  (mdt upload, mdt rest: targets/<name>.json)'));
+  console.log(c.bold('targets') + c.dim('  (mdt mobile upload, mdt rest, mdt manage: targets/<name>.json)'));
   console.log(targets.length ? targets.map(n => `  ${targetSummary(n)}`).join('\n') : '  none (copy targets/example.json)');
   const pol = loadPolicy().policy;
   console.log(c.bold('agent policy') + `  ${Object.entries(pol).map(([k, v]) => `${k}=${v}`).join(' ')}${hookInstalled() ? '' : c.yellow('  (hook not installed)')}`);
@@ -170,7 +175,7 @@ function cmdEnv(cfg, {pos, opt}) {
   } else if (sub === 'unset') {
     for (const k of pos.slice(1)) delete cfg.buildEnv[k];
     saveCfg(cfg);
-  } else if (sub && sub !== 'show') fail(`unknown: mdt env ${sub}`);
+  } else if (sub && sub !== 'show') fail(`unknown: mdt mobile env ${sub}`);
   const env = Object.entries(cfg.buildEnv);
   console.log(env.length ? env.map(([k, v]) => `${k}=${v}`).join('\n') : '(no build env)');
 }
@@ -191,11 +196,11 @@ function cmdOotb(cfg, {pos, opt}) {
     if (r.created) info(`Mobile/Apps/CUSTOMIZED/${r.folder} created as a copy of OOTB`);
     return afterOotb();
   }
-  fail('usage: mdt ootb framework [image.tar] [--packages a,b] | mdt ootb app <download.zip|folder> [--as FOLDER]');
+  fail('usage: mdt mobile ootb framework [image.tar] [--packages a,b] | mdt mobile ootb app <download.zip|folder> [--as FOLDER]');
 }
 
 function afterOotb() {
-  if (proj.upgradePending()) info('OOTB differs from the last commit: run mdt upgrade --dry-run, then mdt upgrade');
+  if (proj.upgradePending()) info('OOTB differs from the last commit: run mdt mobile upgrade --dry-run, then mdt mobile upgrade');
   else if (proj.pendingOotb('HEAD').some(p => p.initial)) info('first import: commit it (git add -A && git commit) as the project\'s starting point');
 }
 
@@ -240,7 +245,7 @@ function cmdUpgrade(cfg, {opt}) {
   console.log(`report: ${rel(path.join(runDir, 'REPORT.md'))}`);
   if (!opt['dry-run']) {
     const meta = proj.fwMeta();
-    console.log(`\nNext: resolve conflicts (search for <<<<<<<), mdt build <app> --debug, test, then\n  git add -A && git commit -m "Upgrade to ${meta ? `graphite-configuration ${meta.version}` : 'new IBM release'}"${meta ? ` && git tag ootb-${meta.version}` : ''}`);
+    console.log(`\nNext: resolve conflicts (search for <<<<<<<), mdt mobile build <app> --debug, test, then\n  git add -A && git commit -m "Upgrade to ${meta ? `graphite-configuration ${meta.version}` : 'new IBM release'}"${meta ? ` && git tag ootb-${meta.version}` : ''}`);
   }
 }
 
@@ -267,7 +272,7 @@ function buildApp(cfg, appRef, opt) {
   ];
   if (useFw) mounts.push([P.fwCust, '/framework', 'ro'], [P.fwOotb, '/ootb', 'ro']);
   // VITE_*/REACT_APP_* end up in the app's process.env; the MAS pod sets
-  // VITE_ROUTING_MODE, VITE_MAS_DOMAIN, VITE_ROOT_PATH (mdt env detect copies them)
+  // VITE_ROUTING_MODE, VITE_MAS_DOMAIN, VITE_ROOT_PATH (mdt mobile env detect copies them)
   const env = Object.fromEntries(Object.entries(cfg.buildEnv || {}).filter(([k]) => /^(VITE_|REACT_APP_|GRAPHITE_)/.test(k)));
   const t0 = Date.now();
   const r = containerRun(
@@ -307,11 +312,11 @@ function cmdPackage(cfg, appRef, opt) {
   }
   fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({...meta, artifacts, packagedAt: new Date().toISOString()}, null, 1));
   console.log(`\n${c.bold(rel(dir))}`);
-  console.log(`  ${meta.zip.padEnd(34)} app binary for Maximo: mdt upload ${app.id} --target <name>`);
+  console.log(`  ${meta.zip.padEnd(34)} app binary for Maximo: mdt mobile upload ${app.id} --target <name>`);
   console.log(`  ${cfgZip.padEnd(34)} sources for the MAS Configuration app (Upload), rebuilt there`);
   console.log(`  ${'app-source.zip'.padEnd(34)} raw source archive (the one inside the binary)`);
   console.log(`  ${'release.json'.padEnd(34)} versions, image, git commit, sha256`);
-  console.log(`Test this exact build on the device: mdt push ${app.id} --release`);
+  console.log(`Test this exact build on the device: mdt mobile push ${app.id} --release`);
   return dir;
 }
 
@@ -323,7 +328,7 @@ function latestRelease(appId, which) {
   }
   const base = path.join(P.dist, appId);
   const dirs = fs.existsSync(base) ? fs.readdirSync(base).map(d => path.join(base, d)).filter(d => fs.existsSync(path.join(d, 'release.json'))) : [];
-  if (!dirs.length) fail(`no packaged release for ${appId}: mdt package ${appId}`);
+  if (!dirs.length) fail(`no packaged release for ${appId}: mdt mobile package ${appId}`);
   return dirs.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
 }
 
@@ -375,7 +380,7 @@ function cmdImageBuild(cfg, opt) {
   const commit = proj.isGitRepo() ? git(['rev-parse', '--short', 'HEAD'], {allowFail: true}).stdout.trim() : '';
   const tag = opt.tag || `localhost/mdt/graphite-configuration:${meta.version}-mdt.${stamp()}`;
   const lines = [
-    '# generated by mdt image build',
+    '# generated by mdt mobile image build',
     `FROM ${meta.image}`,
     'USER root',
     'COPY --chown=wiotp:root overlay/ /graphite/node_modules/@maximo/',
@@ -409,7 +414,7 @@ function cmdImageBuild(cfg, opt) {
 // Every bundle on the device carries app-source.zip (the full project).
 function cmdAppImport(cfg, appId, opt) {
   appId = String(appId || '').toLowerCase();
-  if (!APP_ID_RE.test(appId)) fail('usage: mdt app import <appId> [--ootb] [--as FOLDER]');
+  if (!APP_ID_RE.test(appId)) fail('usage: mdt mobile app import <appId> [--ootb] [--as FOLDER]');
   const dev = new Device(cfg, opt).ensure();
   if (!dev.listApps().includes(appId)) fail(`${appId} is not installed on the device`);
   const zip = path.join(P.tmp, `${appId}-app-source.zip`);
@@ -427,7 +432,7 @@ function cmdAppImport(cfg, appId, opt) {
   run(tarExe(), ['-xf', zip, '-C', dest]);
   fs.rmSync(zip, {force: true});
   ok(`Mobile/Apps/CUSTOMIZED/${folder} = ${appId} as deployed on the server`);
-  warn(`add its pristine version too (mdt ootb app <download> --as ${folder}) so upgrades can merge it`);
+  warn(`add its pristine version too (mdt mobile ootb app <download> --as ${folder}) so upgrades can merge it`);
 }
 
 function buildFor(cfg, appRef, opt) {
@@ -441,7 +446,7 @@ function buildFor(cfg, appRef, opt) {
     return {app, meta: rj, zip: path.join(dir, rj.zip), index: idx, from: rel(dir)};
   }
   const out = P.out(app.id);
-  const meta = readJson(path.join(out, 'mdt-build.json')) || fail(`no build for ${app.id}: mdt build ${app.id}`);
+  const meta = readJson(path.join(out, 'mdt-build.json')) || fail(`no build for ${app.id}: mdt mobile build ${app.id}`);
   return {app, meta, zip: path.join(out, meta.zip), index: path.join(out, 'www', 'index.html'), from: rel(out)};
 }
 
@@ -488,18 +493,28 @@ function cmdPolicy(cfg, {pos}) {
   if (pos[0] === 'set') {
     const changes = {};
     for (const kv of pos.slice(1)) {
-      const [k, v] = kv.split('=');
-      if (!LEVELS[k]) fail(`unknown policy key ${k} (keys: ${Object.keys(LEVELS).join(', ')})`);
-      if (!LEVELS[k].includes(v)) fail(`${k} must be one of: ${LEVELS[k].join(' | ')}`);
-      changes[k] = v;
+      const i = kv.indexOf('=');
+      const old = i < 0 ? kv : kv.slice(0, i);
+      const v = i < 0 ? undefined : kv.slice(i + 1);
+      const k = ALIASES[old] || old;
+      if (!LEVELS[k]) fail(`unknown policy key ${old} (keys: ${Object.keys(LEVELS).join(', ')})`);
+      if (ALIASES[old]) info(`${old} is now called ${k}: writing ${k}`);
+      if (v === '') changes[k] = null; // key= removes it from AGENTS.local.md
+      else if (!LEVELS[k].includes(v)) fail(`${k} must be one of: ${LEVELS[k].join(' | ')}${OPTIONAL[k] ? ` (or ${k}= to follow ${OPTIONAL[k]})` : ''}`);
+      else changes[k] = v;
     }
-    if (!Object.keys(changes).length) fail('usage: mdt policy set device=auto device-ui=ask framework=read-only ...');
+    if (!Object.keys(changes).length) fail('usage: mdt policy set device=auto device-ui=ask mobile-framework=read-only manage-import=ask ... (key= removes a key)');
     writeLocalPolicy(changes);
     ok(`wrote ${rel(POLICY_FILES[1])}`);
   }
-  const {policy, sources} = loadPolicy();
+  const {policy, sources, aliases} = loadPolicy();
   console.log(c.bold('agent policy') + c.dim('  (AGENTS.md, overridden by AGENTS.local.md)'));
-  for (const [k, v] of Object.entries(policy)) console.log(`  ${k.padEnd(12)} ${v.padEnd(10)} ${c.dim(`${sources[k]}   options: ${LEVELS[k].join(' | ')}`)}`);
+  const w = Math.max(...Object.keys(LEVELS).map(k => k.length)) + 1;
+  for (const k of Object.keys(LEVELS)) {
+    if (policy[k] === undefined) console.log(`  ${k.padEnd(w)} ${c.dim(`${'-'.padEnd(10)} unset: follows ${OPTIONAL[k]}   options: ${LEVELS[k].join(' | ')}`)}`);
+    else console.log(`  ${k.padEnd(w)} ${policy[k].padEnd(10)} ${c.dim(`${sources[k]}   options: ${LEVELS[k].join(' | ')}`)}`);
+  }
+  for (const a of aliases) warn(`${a.file} uses the old key "${a.old}": rename it to "${a.key}"${a.file === 'AGENTS.md' ? '' : ` (mdt policy set ${a.key}=... rewrites ${a.file})`}`);
   console.log(hookInstalled() ? c.dim('  Claude Code hook: installed (.claude/settings.json)') : c.yellow(`  ${HOOK_HINT}`));
 }
 
@@ -526,6 +541,18 @@ async function cmdRest(cfg, {pos, opt}) {
   return sendRest(cfg, r, opt);
 }
 
+// ================================================================ Maximo Manage configuration (Manage/)
+
+// one entry per Manage part (and one in MANAGE_PARTS, lib/policy.mjs, for its import key)
+const MANAGE = {};
+
+async function cmdManage(cfg, {pos}) {
+  const [verb, part] = pos;
+  if (!verb || verb === 'help') return void process.stdout.write(HELP.manage);
+  if (!['export', 'diff', 'import'].includes(verb)) fail(`unknown: mdt manage ${verb} (export | diff | import <part>)`);
+  fail(`unknown Manage part "${part || ''}" (parts: ${Object.keys(MANAGE).join(', ') || 'none yet'})`);
+}
+
 // ================================================================ driving the app
 
 async function cmdDrive(cfg, cmd, rest, opt) {
@@ -545,15 +572,15 @@ async function cmdDrive(cfg, cmd, rest, opt) {
     case 'scroll':
       return drive.scroll(dev, rest[0] || 'down', opt);
     case 'wait':
-      if (!rest[0] && !opt.selector) fail('usage: mdt wait "<text>" | --selector <css>  [--timeout 20] [--gone]');
+      if (!rest[0] && !opt.selector) fail('usage: mdt device wait "<text>" | --selector <css>  [--timeout 20] [--gone]');
       return drive.waitFor(dev, rest[0], opt);
     case 'eval':
-      if (!rest[0]) fail('usage: mdt eval "<js expression>" [--app <id>|navigator]');
+      if (!rest[0]) fail('usage: mdt device eval "<js expression>" [--app <id>|navigator]');
       return console.log(JSON.stringify(await drive.evalJs(dev, rest[0], {app}), null, 1));
     case 'state': {
       const st = await drive.appState(dev, {app});
       if (st?.error) fail(st.error);
-      if (!st.hook) return warn(`${st.app}: no test hook. It exists in mdt debug builds only: mdt deploy ${st.app} --debug`);
+      if (!st.hook) return warn(`${st.app}: no test hook. It exists in mdt debug builds only: mdt mobile deploy ${st.app} --debug`);
       return console.log(JSON.stringify(st, null, 1));
     }
     case 'console': {
@@ -574,9 +601,9 @@ async function cmdDrive(cfg, cmd, rest, opt) {
 
 function cmdAdb(cfg, {pos, opt}) {
   if (pos[0] === 'update') return void updateAdb(opt);
-  if (pos[0]) fail('usage: mdt adb [update [--os windows,linux,macosx|all] [--channel stable|beta|dev|canary] [--force]]');
+  if (pos[0]) fail('usage: mdt device adb [update [--os windows,linux,macosx|all] [--channel stable|beta|dev|canary] [--force]]');
   const found = resolveAdb(cfg);
-  console.log(`  in use   ${found ? `${found.path}  (${found.from}, adb ${adbVersion(found.path) || 'does not run'})` : 'none: mdt adb update'}`);
+  console.log(`  in use   ${found ? `${found.path}  (${found.from}, adb ${adbVersion(found.path) || 'does not run'})` : 'none: mdt device adb update'}`);
   for (const os of OSES) {
     const v = bundledRevision(os);
     if (v) console.log(`  bundled  ${os.padEnd(8)} platform-tools ${v}  ${rel(path.join(BUNDLE, os))}`);
@@ -588,32 +615,58 @@ function cmdAdb(cfg, {pos, opt}) {
 
 // ================================================================ main
 
-const HELP = `mdt - Maximo Mobile dev toolkit   (project ${ROOT})
+const HELP = {
+  main: `mdt - Maximo Dev Tools: Maximo Mobile and Manage configuration in git   (project ${ROOT})
 
-project layout
-  Mobile/Framework/OOTB  Mobile/Framework/CUSTOMIZED        IBM framework / yours (builds use CUSTOMIZED)
-  Mobile/Apps/OOTB/<APP>  Mobile/Apps/CUSTOMIZED/<APP>   IBM app / yours
+  mdt <namespace> <command> ...          mdt help <namespace>: its commands and options
 
-setup
+namespaces
+  mobile    Maximo Mobile (Mobile/Framework, Mobile/Apps): build, push, deploy, package, upload,
+            publish, ootb, upgrade, diff, app import, image build, env, backup, restore, reload
+  device    the connected Android device: status, adb, ui, tap, type, key, scroll, wait, state,
+            eval, console, screenshot, logcat
+  manage    Maximo Manage configuration (Manage/): export | diff | import <part>
+  rest      Maximo REST with a target's API key: mdt rest GET|POST|PATCH|DELETE <path>
+
+general
   init                        prerequisites, Mobile/Framework/OOTB from images/*.tar, build env from the device
   doctor | status
-  env | env detect [app] | env set VITE_X=... | env unset VITE_X
-  adb | adb update [--os windows,linux,macosx|all] [--channel beta]   Google's platform-tools in mdt/platform-tools
+  policy | policy set key=value ...   agent policy (AGENTS.md defaults, AGENTS.local.md per clone)
+  help [mobile|device|manage|rest]
+
+project layout
+  Mobile/Framework/OOTB  Mobile/Framework/CUSTOMIZED      IBM framework / yours (builds use CUSTOMIZED)
+  Mobile/Apps/OOTB/<APP>  Mobile/Apps/CUSTOMIZED/<APP>    IBM app / yours
+  Manage/                                                 Maximo Manage configuration
+`,
+  mobile: `mdt mobile: Maximo Mobile apps and framework   (Mobile/Framework, Mobile/Apps)
 
 OOTB, customizations, Maximo upgrades
   ootb framework [image.tar] [--packages a,b]     Mobile/Framework/OOTB := sources from the image
   ootb app <download.zip|folder> [--as FOLDER]    Mobile/Apps/OOTB/<APP> := pristine app download
   diff [framework|<app>] [--files] [--no-save]    CUSTOMIZED vs OOTB -> patches/<name>.patch
   upgrade [--dry-run] [--base REF] [--force]      merge OOTB changes since REF (default HEAD) into CUSTOMIZED
+  env | env detect [app] | env set VITE_X=... | env unset VITE_X     build env baked into the apps
 
-build & device   (device commands need a debuggable Maximo Mobile APK)
+build & device   (device commands need a debuggable Maximo Mobile APK; --serial <id> with several devices)
   build <app> [--debug] [--no-framework]
-  device | backup <app> | app import <appId> [--ootb] [--as FOLDER]
   push <app> [--release [dir]] [--dry-run] [--no-backup] [--no-reload] [--restart] [--keep-old-assets]
   deploy <app> [--debug]      build + push
-  reload [app] [--restart] | restore <app> [backup.tar]
+  reload [app] [--restart] | restore <app> [backup.tar] | backup <app>
+  app import <appId> [--ootb] [--as FOLDER]       an installed app's sources, from the device
 
-drive & test the app on the device   (target = visible app; --app <id>|navigator)
+release
+  package <app>               release build -> dist/<app>/<version>-<time>/ (binary, source zips, release.json)
+  upload <app> --target T [--release dir] [--dry-run] [--yes]   send the packaged binary to Maximo
+  publish <app> --target T    package + upload
+  image build [--tag T] [--save [file.tar]]   bake Mobile/Framework/CUSTOMIZED into a new image
+`,
+  device: `mdt device: the connected Android device   (adb; --serial <id> when several are connected)
+
+  status                      APK version, DEBUGGABLE?, DevTools socket, app versions on the device
+  adb | adb update [--os windows,linux,macosx|all] [--channel beta]   Google's platform-tools in mdt/platform-tools
+
+drive & test the app   (target = the visible app; --app <id>|navigator)
   ui [--all] [--json]         visible controls as [ref] lines + page text
   tap <ref|"text"> | --id <element id> | --selector css | --xy x,y [--nth N] [--js]
   type <ref|"text"> "value" [--clear] [--enter]
@@ -623,24 +676,33 @@ drive & test the app on the device   (target = visible app; --app <id>|navigator
   eval "<js>"                 run JS in the app window, print the result
   console [--seconds 3] [--errors] [--reload]     logcat [--lines 200] [--grep re]
   screenshot [--webview] [--out f.png]
+`,
+  manage: `mdt manage: Maximo Manage configuration in Manage/, part by part   (targets/<name>.json, as mdt rest)
 
-Maximo REST   (targets/<name>.json with an API key; policy key rest: GET = read, anything else = write)
+  export | diff | import <part> [NAME...] [--target T]
+
+  Policy: rest (reading Maximo), manage (writing Manage/), manage-import or
+  manage-import-<part>, and rest (writing to Maximo: both must allow it).
+`,
+  rest: `mdt rest: Maximo REST   (targets/<name>.json with an API key; policy key rest: GET = read, anything else = write)
+
   rest GET|POST|PATCH|DELETE <path> [--target T] [--data '<json>' | --data @file.json]
-       [--action wsmethod:changeStatus] [--properties a,b] [--via device|local] [--raw] [--dry-run]
-                              <path> after /<context>/api/: whoami, "os/mxapiwodetail?oslc.where=wonum=\\"1001\\"", an href
-                              --via device: the same curl, tunneled through the device (when only it reaches Maximo)
+       [--action wsmethod:changeStatus] [--properties a,b] [--via device|local] [--serial S] [--raw] [--dry-run]
 
-agent policy   (AGENTS.md defaults, AGENTS.local.md per clone; enforced by the Claude Code hook)
-  policy | policy set device=auto device-ui=ask framework=read-only apps=auto uploads=never rest=read-only ...
+  <path> after /<context>/api/: whoami, "os/mxapiwodetail?oslc.where=wonum=\\"1001\\"", an href
+  --via device: the same curl, tunneled through the device (when only it reaches Maximo)
+`
+};
 
-release
-  package <app>               release build -> dist/<app>/<version>-<time>/ (binary, source zips, release.json)
-  upload <app> --target T [--release dir] [--dry-run] [--yes]   send the packaged binary to Maximo
-  publish <app> --target T    package + upload
-  image build [--tag T] [--save [file.tar]]   bake Mobile/Framework/CUSTOMIZED into a new image
-
-options: --serial <adb serial>
-`;
+// namespace -> commands; the old top-level commands only say where they went
+const NAMESPACES = {
+  mobile: ['build', 'push', 'deploy', 'package', 'upload', 'publish', 'ootb', 'upgrade', 'diff', 'app', 'image', 'env', 'backup', 'restore', 'reload'],
+  device: ['status', 'adb', 'ui', 'tap', 'type', 'key', 'scroll', 'wait', 'state', 'eval', 'console', 'screenshot', 'logcat'],
+  manage: ['export', 'diff', 'import']
+};
+const MOVED = Object.fromEntries(
+  ['mobile', 'device'].flatMap(ns => NAMESPACES[ns].filter(x => x !== 'status').map(x => [x, ns]))
+);
 
 const VALUE_OPTS = new Set([
   'packages', 'name', 'tag', 'save', 'out', 'target', 'release', 'serial', 'as', 'to', 'base',
@@ -663,31 +725,17 @@ function parseArgs(argv) {
   return {pos, opt};
 }
 
-async function main() {
-  const {pos, opt} = parseArgs(process.argv.slice(2));
-  const [cmd, ...rest] = pos;
-  const cfg = loadCfg();
+async function mobile(cfg, cmd, rest, opt) {
   const a = {pos: rest, opt};
-  enforcePolicy(pos, opt);
   switch (cmd) {
-    case 'init':
-      return cmdInit(cfg, a);
-    case 'doctor':
-      return void doctor(cfg);
-    case 'status':
-      return cmdStatus(cfg);
-    case 'env':
-      return cmdEnv(cfg, a);
-    case 'adb':
-      return cmdAdb(cfg, a);
-    case 'policy':
-      return cmdPolicy(cfg, a);
     case 'ootb':
       return cmdOotb(cfg, a);
     case 'diff':
       return cmdDiff(cfg, a);
     case 'upgrade':
       return cmdUpgrade(cfg, a);
+    case 'env':
+      return cmdEnv(cfg, a);
     case 'build':
       return void buildApp(cfg, rest[0], opt);
     case 'package':
@@ -701,14 +749,10 @@ async function main() {
     }
     case 'image':
       if (rest[0] === 'build') return cmdImageBuild(cfg, opt);
-      fail('usage: mdt image build [--tag T] [--save [file.tar]]');
-      break;
+      return fail('usage: mdt mobile image build [--tag T] [--save [file.tar]]');
     case 'app':
       if (rest[0] === 'import') return cmdAppImport(cfg, rest[1], opt);
-      fail('usage: mdt app import <appId> [--ootb] [--as FOLDER]');
-      break;
-    case 'device':
-      return printDevice(new Device(cfg, opt));
+      return fail('usage: mdt mobile app import <appId> [--ootb] [--as FOLDER]');
     case 'backup': {
       const dev = new Device(cfg, opt).ensure();
       const appId = String(rest[0] || '').toLowerCase();
@@ -724,22 +768,46 @@ async function main() {
       return reload(new Device(cfg, opt).ensure(), String(rest[0] || 'navigator').toLowerCase(), {restart: !!opt.restart});
     case 'restore':
       return cmdRestore(cfg, rest[0], rest[1], opt);
+  }
+}
+
+async function device(cfg, cmd, rest, opt) {
+  if (cmd === 'status') return printDevice(new Device(cfg, opt));
+  if (cmd === 'adb') return cmdAdb(cfg, {pos: rest, opt});
+  return cmdDrive(cfg, cmd, rest, opt);
+}
+
+async function main() {
+  const {pos, opt} = parseArgs(process.argv.slice(2));
+  const [cmd, sub, ...rest] = pos;
+  if (MOVED[cmd]) fail(`moved: use mdt ${MOVED[cmd]} ${cmd}`);
+  const cfg = loadCfg();
+  enforcePolicy(pos, opt);
+  if (cmd === 'mobile' || cmd === 'device') {
+    if (!sub || sub === 'help') return void process.stdout.write(HELP[cmd]);
+    if (!NAMESPACES[cmd].includes(sub)) fail(`unknown: mdt ${cmd} ${sub} (mdt help ${cmd})`);
+    return cmd === 'mobile' ? mobile(cfg, sub, rest, opt) : device(cfg, sub, rest, opt);
+  }
+  const a = {pos: pos.slice(1), opt};
+  switch (cmd) {
+    case 'manage':
+      return cmdManage(cfg, a);
     case 'rest':
+      if (!sub || sub === 'help') return void process.stdout.write(HELP.rest);
       return cmdRest(cfg, a);
-    case 'ui':
-    case 'tap':
-    case 'type':
-    case 'key':
-    case 'scroll':
-    case 'wait':
-    case 'eval':
-    case 'state':
-    case 'console':
-    case 'screenshot':
-    case 'logcat':
-      return cmdDrive(cfg, cmd, rest, opt);
+    case 'init':
+      return cmdInit(cfg, a);
+    case 'doctor':
+      return void doctor(cfg);
+    case 'status':
+      return cmdStatus(cfg);
+    case 'policy':
+      return cmdPolicy(cfg, a);
+    case undefined:
+    case 'help':
+      return void process.stdout.write(HELP[String(sub || 'main').toLowerCase()] || HELP.main);
     default:
-      process.stdout.write(HELP);
+      fail(`unknown command "${cmd}": mdt help`);
   }
 }
 

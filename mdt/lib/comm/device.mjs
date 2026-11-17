@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {APP_ID_RE, P, capture, fail, info, ok, rel, run, sha256File, stamp, warn} from './util.mjs';
+import {APP_ID_RE, P, capture, fail, info, ok, rel, run, sha256File, stamp, warn} from '../util.mjs';
 import {resolveAdb} from './adb.mjs';
 
 export class Device {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs INSIDE the graphite-configuration container (started by mdt build/package).
+# Runs INSIDE the graphite-configuration container (started by mdt mobile build/package).
 #
 # Same steps the MAS configuration tool runs (graphite-tools.js build:production
 # + upload): yarn labels -> maxdev-cli build -> graphite-cli build ->
@@ -35,7 +35,7 @@ else
 fi
 
 if [ "${MDT_DEBUG:-0}" = "1" ] && [ "${MDT_TEST_HOOK:-1}" = "1" ]; then
-  # window.__mdt.app for `mdt state` / `mdt eval` (debug builds only, throwaway container)
+  # window.__mdt.app for `mdt device state` / `mdt device eval` (debug builds only, throwaway container)
   AS=/graphite/node_modules/@maximo/maximo-js-api/build/ejs/app/AppSwitcher.js
   if grep -q "AppSwitcher = new Factory" "$AS"; then
     tr -d '\r' < /mdt/container/test-hook.js >> "$AS" && log "test hook: window.__mdt.app"
@@ -61,7 +61,7 @@ if ! npx --no-install maxdev-cli build --in ./src/app.xml --out ./build/app/src/
     log "hint: maxdev-cli loads maximo-js-api in Node (build/commonjs) while generating the app, and your"
     log "      framework edits are compiled into it. Module-level window/document access breaks that"
     log "      (often reported as 'No Transformer for ...'): guard it with typeof window !== 'undefined'."
-    log "      Check: mdt build <app> --no-framework"
+    log "      Check: mdt mobile build <app> --no-framework"
   fi
   exit 1
 fi

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import {P, fail, info, stamp} from './util.mjs';
+import {P, fail, info, stamp} from '../util.mjs';
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -239,7 +239,7 @@ function targetOf(opt, positional) {
   else if (opt.text) t.text = String(opt.text);
   else if (/^\d+$/.test(String(positional || ''))) t.ref = String(positional);
   else if (positional) t.text = String(positional);
-  else fail('which element? pass a ref from `mdt ui` (e.g. 12), visible text, or --selector <css>');
+  else fail('which element? pass a ref from `mdt device ui` (e.g. 12), visible text, or --selector <css>');
   return t;
 }
 
@@ -249,7 +249,7 @@ async function locate(s, app, target) {
       `
     const c = __ctx(A.app); if (c.error) return c;
     const el = __find(c, A.t);
-    if (!el) return {error: 'element not found' + (A.t.ref ? ' (refs change: run mdt ui again)' : '')};
+    if (!el) return {error: 'element not found' + (A.t.ref ? ' (refs change: run mdt device ui again)' : '')};
     if (el.ambiguous) return {error: 'several elements match, pass --nth N or a ref', matches: el.ambiguous};
     el.scrollIntoView({block: 'center', inline: 'center'});
     await new Promise(r => setTimeout(r, 150));
@@ -286,7 +286,7 @@ export async function tap(dev, positional, opt) {
 }
 
 export async function type(dev, positional, text, opt) {
-  if (text === undefined) fail('usage: mdt type <ref|text|--selector css> "<text>" [--clear] [--enter]');
+  if (text === undefined) fail('usage: mdt device type <ref|text|--selector css> "<text>" [--clear] [--enter]');
   const t = targetOf(opt, positional);
   return withCdp(dev, async s => {
     const el = await locate(s, opt.app || 'current', t);
@@ -455,7 +455,7 @@ export async function consoleLog(dev, opt = {}, beforeCollect = null) {
 
 function requireAwake(dev) {
   const st = screenState(dev);
-  if (st !== 'Awake') fail(`the screen is off (${st}): screenshots come back black. Wake it with \`mdt key wake\` (device-ui) or on the device. mdt ui/state/console work with the screen off.`);
+  if (st !== 'Awake') fail(`the screen is off (${st}): screenshots come back black. Wake it with \`mdt device key wake\` (device-ui) or on the device. mdt device ui/state/console work with the screen off.`);
 }
 
 export function screenshot(dev, file) {

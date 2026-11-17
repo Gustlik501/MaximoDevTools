@@ -6,24 +6,25 @@ description: Build a Maximo Mobile app with mdt and test it on an Android device
 # Building and testing on a device
 
 **What you may do on the device is set by `mdt policy`** (AGENTS.md, AGENTS.local.md).
-Under `device`: read-only commands are `mdt device`, `backup`, `app import`,
-`env detect`, `push --dry-run`; device changes are `push`, `deploy`, `restore`,
-`reload` (unsaved form data in the app is lost) and `--restart` (kills the app).
+Under `device`: read-only commands are `mdt device status`, `mdt mobile backup`,
+`mobile app import`, `mobile env detect`, `mobile push --dry-run`; device changes are
+`mdt mobile push`, `deploy`, `restore`, `reload` (unsaved form data in the app is lost)
+and `--restart` (kills the app).
 `off` = no device access, `read-only` = reads only, `ask` = the user approves each
 change (Claude Code prompts via the policy hook), `auto` = go ahead and report.
-Driving the UI (tap/type) is `device-ui` and has its own skill, `mdt-test`.
+Driving the UI (`mdt device tap`/`type`) is `device-ui` and has its own skill, `mdt-test`.
 
 ## Loop
 
 ```
-mdt device                      # APK version, DEBUGGABLE?, DevTools socket, app versions on the device
-mdt build <app> --debug         # ~70 s; release build without --debug (~30 s)
-mdt push <app> --dry-run        # show the plan
-mdt push <app>                  # backup -> upload -> clean assets/ -> unzip -> verify sha256 -> reload
-mdt deploy <app> --debug        # build + push
-mdt reload <app>                # just reload (no re-login); --restart to restart the APK
-mdt restore <app>               # oldest backup = what the server delivered; or restore <app> <file.tar>
-mdt push <app> --release        # push the latest packaged release (dist/) to test it as-is
+mdt device status                      # APK version, DEBUGGABLE?, DevTools socket, app versions on the device
+mdt mobile build <app> --debug         # ~70 s; release build without --debug (~30 s)
+mdt mobile push <app> --dry-run        # show the plan
+mdt mobile push <app>                  # backup -> upload -> clean assets/ -> unzip -> verify sha256 -> reload
+mdt mobile deploy <app> --debug        # build + push
+mdt mobile reload <app>                # just reload (no re-login); --restart to restart the APK
+mdt mobile restore <app>               # oldest backup = what the server delivered; or restore <app> <file.tar>
+mdt mobile push <app> --release        # push the latest packaged release (dist/) to test it as-is
 ```
 
 Backups go to `.mdt/backups/<app>/<time>.tar` before every push (skip with `--no-backup`).
@@ -51,7 +52,7 @@ Backups go to `.mdt/backups/<app>/<time>.tar` before every push (skip with `--no
 - Debug builds ship external source maps. App sources show as `src/...`; edited
   framework files as `framework/<pkg>/<file>`.
 - Release builds are minified with no maps; use `--debug` while investigating.
-- On-device bundle contents without changing anything: `mdt backup <app>`, then
+- On-device bundle contents without changing anything: `mdt mobile backup <app>`, then
   look inside the tar.
 
 ## Problems
@@ -60,7 +61,7 @@ Backups go to `.mdt/backups/<app>/<time>.tar` before every push (skip with `--no
 |---|---|
 | `run-as ... failed` | APK not debuggable, or wrong package (`device.package` in mdt.json; EAM uses `com.ibm.iot.maximo.mobileeam`) |
 | `<app> is not on the device yet` | log in once so Maximo Mobile downloads it |
-| reload "not open" | open the app in Navigator, or `mdt reload <app> --restart` |
+| reload "not open" | open the app in Navigator, or `mdt mobile reload <app> --restart` |
 | `no WebView DevTools socket` | the app isn't running: start it on the device |
-| verification failed | the device rejected writes (storage full?); `mdt restore <app>` |
+| verification failed | the device rejected writes (storage full?); `mdt mobile restore <app>` |
 | works on device, not after publish | other apps/devices still have the server version; release via `mdt-release` |
