@@ -117,14 +117,14 @@ async function cmdInit(cfg, {opt}) {
 
 function cmdStatus(cfg) {
   const meta = proj.fwMeta();
-  console.log(c.bold('Framework'));
+  console.log(c.bold('Mobile/Framework'));
   if (!meta) console.log('  no OOTB yet: put the graphite-configuration tar into images/ and run mdt init');
   else {
     const cmp = proj.compareTree(proj.trees()[0]);
     console.log(`  OOTB        graphite-configuration ${meta.version}-${meta.release} (image ${meta.image.slice(0, 12)}), maximo-js-api ${meta.tools?.['maximo-js-api']}, ${meta.packages.join(', ')}`);
     console.log(`  CUSTOMIZED  ${cmp.changed.length} changed, ${cmp.added.length} added, ${cmp.deleted.length} removed vs OOTB`);
   }
-  console.log(c.bold('MobileApps'));
+  console.log(c.bold('Mobile/Apps'));
   const apps = Object.values(listApps());
   if (!apps.length) console.log('  none: mdt ootb app <MAF Configuration download> (creates OOTB + CUSTOMIZED)');
   for (const a of apps) {
@@ -186,9 +186,9 @@ function cmdOotb(cfg, {pos, opt}) {
   }
   if (sub === 'app') {
     const r = proj.importAppOotb(pos[1], {as: opt.as});
-    ok(`MobileApps/OOTB/${r.folder} = ${r.ai.id} ${r.ai.version}`);
+    ok(`Mobile/Apps/OOTB/${r.folder} = ${r.ai.id} ${r.ai.version}`);
     for (const w of r.warnings) warn(`not pristine? ${w}`);
-    if (r.created) info(`MobileApps/CUSTOMIZED/${r.folder} created as a copy of OOTB`);
+    if (r.created) info(`Mobile/Apps/CUSTOMIZED/${r.folder} created as a copy of OOTB`);
     return afterOotb();
   }
   fail('usage: mdt ootb framework [image.tar] [--packages a,b] | mdt ootb app <download.zip|folder> [--as FOLDER]');
@@ -249,7 +249,7 @@ function cmdUpgrade(cfg, {opt}) {
 function buildApp(cfg, appRef, opt) {
   const meta = proj.buildImage(cfg);
   const app = appOf(appRef);
-  if (!app.cust) fail(`MobileApps/CUSTOMIZED/${app.folder} is missing`);
+  if (!app.cust) fail(`Mobile/Apps/CUSTOMIZED/${app.folder} is missing`);
   const pending = proj.upgradePending();
   if (pending) fail(pending);
   const marks = proj.conflictFiles([app.cust.dir, P.fwCust]);
@@ -286,7 +286,7 @@ function buildApp(cfg, appRef, opt) {
     ootb: {framework: `${meta.version}-${meta.release}`, frameworkTools: meta.tools, app: app.ootb?.info.version || null},
     app: {id: app.id, folder: app.folder, masId: app.cust.info.masId, title: app.cust.info.title, platform: app.cust.info.platform},
     commit: gitv(['rev-parse', '--short', 'HEAD']),
-    dirty: !!gitv(['status', '--porcelain', '--', custRel, 'Framework/CUSTOMIZED']),
+    dirty: !!gitv(['status', '--porcelain', '--', custRel, 'Mobile/Framework/CUSTOMIZED']),
     buildEnv: env
   });
   fs.writeFileSync(path.join(out, 'mdt-build.json'), JSON.stringify(bm, null, 1));
@@ -345,11 +345,11 @@ async function cmdUpload(cfg, appRef, opt) {
   }
 }
 
-// Bake Framework/CUSTOMIZED (its difference to OOTB) into a new image.
+// Bake Mobile/Framework/CUSTOMIZED (its difference to OOTB) into a new image.
 function cmdImageBuild(cfg, opt) {
   const meta = proj.buildImage(cfg);
   const cmp = proj.compareTree(proj.trees()[0]);
-  if (!cmp.changed.length && !cmp.added.length) fail('Framework/CUSTOMIZED has no changes vs OOTB: nothing to bake');
+  if (!cmp.changed.length && !cmp.added.length) fail('Mobile/Framework/CUSTOMIZED has no changes vs OOTB: nothing to bake');
   const marks = proj.conflictFiles([P.fwCust]);
   if (marks.length) fail(`unresolved conflict markers:\n  ${marks.join('\n  ')}`);
   const ctx = path.join(P.state, 'image-build');
@@ -416,7 +416,7 @@ function cmdAppImport(cfg, appId, opt) {
   if (dev.pullTo(`cat ${dev.appDir(appId)}/app-source.zip`, zip) < 100) fail(`no app-source.zip for ${appId} on the device`);
   if (opt.ootb) {
     const r = proj.importAppOotb(zip, {as: opt.as});
-    ok(`MobileApps/OOTB/${r.folder} = ${appId} ${r.ai.version} from the device`);
+    ok(`Mobile/Apps/OOTB/${r.folder} = ${appId} ${r.ai.version} from the device`);
     for (const w of r.warnings) warn(`not pristine? ${w}`);
     return;
   }
@@ -426,7 +426,7 @@ function cmdAppImport(cfg, appId, opt) {
   fs.mkdirSync(dest, {recursive: true});
   run(tarExe(), ['-xf', zip, '-C', dest]);
   fs.rmSync(zip, {force: true});
-  ok(`MobileApps/CUSTOMIZED/${folder} = ${appId} as deployed on the server`);
+  ok(`Mobile/Apps/CUSTOMIZED/${folder} = ${appId} as deployed on the server`);
   warn(`add its pristine version too (mdt ootb app <download> --as ${folder}) so upgrades can merge it`);
 }
 
@@ -591,18 +591,18 @@ function cmdAdb(cfg, {pos, opt}) {
 const HELP = `mdt - Maximo Mobile dev toolkit   (project ${ROOT})
 
 project layout
-  Framework/OOTB  Framework/CUSTOMIZED        IBM framework / yours (builds use CUSTOMIZED)
-  MobileApps/OOTB/<APP>  MobileApps/CUSTOMIZED/<APP>   IBM app / yours
+  Mobile/Framework/OOTB  Mobile/Framework/CUSTOMIZED        IBM framework / yours (builds use CUSTOMIZED)
+  Mobile/Apps/OOTB/<APP>  Mobile/Apps/CUSTOMIZED/<APP>   IBM app / yours
 
 setup
-  init                        prerequisites, Framework/OOTB from images/*.tar, build env from the device
+  init                        prerequisites, Mobile/Framework/OOTB from images/*.tar, build env from the device
   doctor | status
   env | env detect [app] | env set VITE_X=... | env unset VITE_X
   adb | adb update [--os windows,linux,macosx|all] [--channel beta]   Google's platform-tools in mdt/platform-tools
 
 OOTB, customizations, Maximo upgrades
-  ootb framework [image.tar] [--packages a,b]     Framework/OOTB := sources from the image
-  ootb app <download.zip|folder> [--as FOLDER]    MobileApps/OOTB/<APP> := pristine app download
+  ootb framework [image.tar] [--packages a,b]     Mobile/Framework/OOTB := sources from the image
+  ootb app <download.zip|folder> [--as FOLDER]    Mobile/Apps/OOTB/<APP> := pristine app download
   diff [framework|<app>] [--files] [--no-save]    CUSTOMIZED vs OOTB -> patches/<name>.patch
   upgrade [--dry-run] [--base REF] [--force]      merge OOTB changes since REF (default HEAD) into CUSTOMIZED
 
@@ -637,7 +637,7 @@ release
   package <app>               release build -> dist/<app>/<version>-<time>/ (binary, source zips, release.json)
   upload <app> --target T [--release dir] [--dry-run] [--yes]   send the packaged binary to Maximo
   publish <app> --target T    package + upload
-  image build [--tag T] [--save [file.tar]]   bake Framework/CUSTOMIZED into a new image
+  image build [--tag T] [--save [file.tar]]   bake Mobile/Framework/CUSTOMIZED into a new image
 
 options: --serial <adb serial>
 `;

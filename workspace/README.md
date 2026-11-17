@@ -5,5 +5,5 @@ screenshots, notes. Everything in this folder except this README is git-ignored,
 nothing here gets committed.
 
 Agents may read and write here (scratch output, test results). Anything that has to
-be kept and shared belongs in the tracked folders instead: `Maximo/` for Manage
-configuration and `MobileApps/CUSTOMIZED/` for app code.
+be kept and shared belongs in the tracked folders instead: `Manage/` for Manage
+configuration and `Mobile/Apps/CUSTOMIZED/` for app code.

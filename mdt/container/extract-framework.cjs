@@ -5,7 +5,7 @@
  * Rebuilds IBM's original framework sources from the source maps shipped in
  * node_modules/@maximo/<pkg>/build/ejs/*.js.map (sourcesContent), and copies
  * every non-JS asset (json, png, css, ...) next to them. The result becomes
- * Framework/OOTB.
+ * Mobile/Framework/OOTB.
  *
  * usage: extract-framework.cjs --packages maximo-js-api,react-components --out /out/ootb
  *          [--modules /graphite/node_modules/@maximo] [--info /out/extract.json]

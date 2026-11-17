@@ -1,13 +1,13 @@
 ---
 name: mdt-framework
-description: Change Maximo framework code (maximo-js-api, react-components, map-component) that a Maximo Mobile app like TECHMOBILE or NAVIGATOR bundles - behavior not configurable from app.xml or controllers, framework bugs, component/datasource/platform changes - in Framework/CUSTOMIZED, then build and verify. Also adding framework packages and reviewing framework customizations against OOTB.
+description: Change Maximo framework code (maximo-js-api, react-components, map-component) that a Maximo Mobile app like TECHMOBILE or NAVIGATOR bundles - behavior not configurable from app.xml or controllers, framework bugs, component/datasource/platform changes - in Mobile/Framework/CUSTOMIZED, then build and verify. Also adding framework packages and reviewing framework customizations against OOTB.
 ---
 
 # Changing the Maximo framework
 
 ```
-Framework/OOTB/<package>/        IBM's sources for the image in Framework/ootb.json   (never edit)
-Framework/CUSTOMIZED/<package>/  the project's framework: edit here
+Mobile/Framework/OOTB/<package>/        IBM's sources for the image in Mobile/Framework/ootb.json   (never edit)
+Mobile/Framework/CUSTOMIZED/<package>/  the project's framework: edit here
   maximo-js-api/      data/ (Datasource, adapters, LookupManager), app/ (Application, Page,
                       ChangesManager, AppSwitcher), platform/anywhere/ (Maximo Mobile:
                       DisconnectedDataAdapter, AnywhereDevice, MASAuthenticator ...),
@@ -29,8 +29,8 @@ changes ship in every app and must be carried through every Maximo update.
 ## Before editing
 
 - Prefer app-level changes when they can do the job: controllers, `AppCustomizations.js`
-  and app.xml in `MobileApps/CUSTOMIZED/<APP>`.
-- Find the code: Grep `Framework/CUSTOMIZED/`. For "what does this app.xml tag render":
+  and app.xml in `Mobile/Apps/CUSTOMIZED/<APP>`.
+- Find the code: Grep `Mobile/Framework/CUSTOMIZED/`. For "what does this app.xml tag render":
   `mdt build <app> --debug`, then read `out/<app>/generated/` (the React code app.xml
   became, with its `@maximo/react-components` imports and props). Tag schemas:
   `/graphite/node_modules/@maximo/app-processor/lib/ejs/registry/<tag>.js` in the image.
@@ -63,8 +63,8 @@ Commit framework changes like any code; the user decides when.
 
 ## How the overlay works
 
-`mdt/container/compile-framework.cjs` compares each `Framework/CUSTOMIZED` file with
-`Framework/OOTB` (ignoring CRLF), Babel-compiles changed/added JS and writes it over
+`mdt/container/compile-framework.cjs` compares each `Mobile/Framework/CUSTOMIZED` file with
+`Mobile/Framework/OOTB` (ignoring CRLF), Babel-compiles changed/added JS and writes it over
 `/graphite/node_modules/@maximo/<pkg>/build/ejs/<file>` (and the `build/commonjs` twin)
 in the throwaway build container. Every importer keeps resolving the same path, so
 there's never a second framework copy. More in docs/internals.md.

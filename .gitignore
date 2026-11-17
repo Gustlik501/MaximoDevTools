@@ -1,5 +1,5 @@
 # Local only: never committed.
-# (Framework/ and MobileApps/, OOTB and CUSTOMIZED, ARE committed: keep project repos private.)
+# (Mobile/: Framework and Apps, OOTB and CUSTOMIZED, ARE committed: keep project repos private.)
 /mdt.json
 /images/*
 !/images/README.md
@@ -20,7 +20,7 @@
 
 # build leftovers if someone runs tools inside an app folder
 node_modules/
-/MobileApps/*/*/build/
+/Mobile/Apps/*/*/build/
 
 # a running adb server keeps the replaced adb.exe open: mdt adb update renames it aside
 /mdt/platform-tools/**/*.old

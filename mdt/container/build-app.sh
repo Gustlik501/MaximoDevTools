@@ -6,7 +6,7 @@
 # maxdev-cli package-app -v <app.xml version>, plus an optional framework overlay.
 #
 # Mounts: /src (app sources, ro)  /mdt (tool, ro)  /out (results, rw)
-#         /framework = Framework/CUSTOMIZED, /ootb = Framework/OOTB (optional, ro)
+#         /framework = Mobile/Framework/CUSTOMIZED, /ootb = Mobile/Framework/OOTB (optional, ro)
 # Env:    MDT_DEBUG=1      unminified bundle + external source maps
 #         MDT_FRAMEWORK=0  build with the stock framework from the image
 #         VITE_*           passed through into the app's process.env

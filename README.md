@@ -15,14 +15,15 @@ mdt.cmd <command>     PowerShell / cmd          ./mdt.sh <command>    Git Bash /
 ## Layout
 
 ```
-Framework/
-  OOTB/                IBM framework sources, rebuilt from the image's source maps   (mdt ootb framework)
-  CUSTOMIZED/          your framework; builds use it                                  (you)
-  ootb.json            which image OOTB came from; builds use that image
-MobileApps/
-  OOTB/TECHMOBILE/     IBM app sources as shipped (MAF Configuration download)        (mdt ootb app)
-  CUSTOMIZED/TECHMOBILE/   your app; builds, pushes and publishes use it              (you)
-Maximo/                Maximo Manage changes: Application Designer exports, scripts, CHANGES.md
+Mobile/
+  Framework/
+    OOTB/              IBM framework sources, rebuilt from the image's source maps   (mdt ootb framework)
+    CUSTOMIZED/        your framework; builds use it                                  (you)
+    ootb.json          which image OOTB came from; builds use that image
+  Apps/
+    OOTB/TECHMOBILE/   IBM app sources as shipped (MAF Configuration download)        (mdt ootb app)
+    CUSTOMIZED/TECHMOBILE/   your app; builds, pushes and publishes use it            (you)
+Manage/                Maximo Manage changes: Application Designer exports, scripts, CHANGES.md
 images/                IBM image tars (local only, 3.5 GB each)
 patches/               mdt diff output: what you changed vs OOTB, per tree (review)
 workspace/             your scratch files: specs, test docs, notes (local only, never committed)
@@ -53,12 +54,12 @@ forwards. Use one adb for everything: start scrcpy with `ADB=<mdt's adb.exe>`, o
 1. **Make the repo.** Create a new **private** repo from this template (GitHub: "Use
    this template"), clone it.
 2. **Framework.** Copy the environment's graphite-configuration `.tar` into `images/`,
-   then run `mdt init`: it fills `Framework/OOTB` from the image and copies it to
-   `Framework/CUSTOMIZED`.
+   then run `mdt init`: it fills `Mobile/Framework/OOTB` from the image and copies it to
+   `Mobile/Framework/CUSTOMIZED`.
 3. **Apps.** For each app, download the **pristine** app from the MAS Configuration app,
    then run `mdt ootb app <download.zip> --as TECHMOBILE`. That fills
-   `MobileApps/OOTB/TECHMOBILE` and copies it to CUSTOMIZED.
-   - Already have a customized version? Replace `MobileApps/CUSTOMIZED/TECHMOBILE`
+   `Mobile/Apps/OOTB/TECHMOBILE` and copies it to CUSTOMIZED.
+   - Already have a customized version? Replace `Mobile/Apps/CUSTOMIZED/TECHMOBILE`
      with it.
    - mdt warns if a download isn't really pristine (`*.delta.xml` files, or `src/`
      differs from `ibm-config/src/`).
@@ -71,7 +72,7 @@ copies the build env (`VITE_MAS_DOMAIN`, ...) from the device. Without a device,
 
 ## Daily work
 
-- Edit `Framework/CUSTOMIZED/...` and `MobileApps/CUSTOMIZED/<APP>/...`, and commit as
+- Edit `Mobile/Framework/CUSTOMIZED/...` and `Mobile/Apps/CUSTOMIZED/<APP>/...`, and commit as
   usual. Never edit OOTB by hand.
 - `mdt build techmobile --debug` builds unminified with source maps. Release builds
   (without `--debug`) use the same steps and tools as the Configuration app.
@@ -87,8 +88,8 @@ into every app, so rebuild every app that should carry a framework change.
 ## Maximo update
 
 1. **Drop in the new OOTB.** Don't commit yet.
-   - `mdt ootb framework images/<new>.tar` replaces Framework/OOTB.
-   - `mdt ootb app <new download>.zip` replaces MobileApps/OOTB/<APP>, once per app.
+   - `mdt ootb framework images/<new>.tar` replaces Mobile/Framework/OOTB.
+   - `mdt ootb app <new download>.zip` replaces Mobile/Apps/OOTB/<APP>, once per app.
 2. **Merge.** Run `mdt upgrade --dry-run` to see what will happen, then `mdt upgrade` to
    merge into CUSTOMIZED. The base of the merge is OOTB at the last commit.
 3. **Resolve conflicts.** Search for `<<<<<<<`: three sections show CUSTOMIZED, the old
@@ -166,8 +167,8 @@ writes your per-clone choice to `AGENTS.local.md`.
 | `device` | off / read-only / **ask** / auto | push, deploy, restore, reload, restart |
 | `device-ui` | off / read-only / **ask** / auto | tap, type, key, eval |
 | `device-data` | **ask** / auto | saving, submitting, syncing records while testing |
-| `framework` | read-only / **ask** / auto | edits in `Framework/CUSTOMIZED` |
-| `apps` | read-only / ask / **auto** | edits in `MobileApps/CUSTOMIZED` |
+| `framework` | read-only / **ask** / auto | edits in `Mobile/Framework/CUSTOMIZED` |
+| `apps` | read-only / ask / **auto** | edits in `Mobile/Apps/CUSTOMIZED` |
 | `uploads` | never / **ask** | upload, publish, image pushes |
 | `rest` | off / **read-only** / ask / auto | `mdt rest`: GET = read; POST, PATCH, DELETE, `--action` = write |
 
@@ -191,7 +192,7 @@ Test the exact release first: `mdt push techmobile --release`. Uploads go to the
 new version up on their next update check.
 
 Framework changes inside MAS itself (when people also publish from the Configuration app):
-`mdt image build --save` bakes Framework/CUSTOMIZED into a copy of the IBM image (verified
+`mdt image build --save` bakes Mobile/Framework/CUSTOMIZED into a copy of the IBM image (verified
 by sha256, saved as a docker-archive tar). Running it on the cluster needs an image
 override that MAS's operator accepts. IBM support won't cover a modified framework.
 

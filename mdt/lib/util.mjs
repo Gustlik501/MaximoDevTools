@@ -10,11 +10,12 @@ export const TOOL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const ROOT = path.resolve(TOOL_DIR, '..');
 
 // Project layout (one repo per customer project):
-//   Framework/OOTB/<package>/        IBM framework sources, extracted from the image
-//   Framework/CUSTOMIZED/<package>/  your framework (what builds use)
-//   Framework/ootb.json              which image Framework/OOTB came from
-//   MobileApps/OOTB/<APP>/           IBM app sources as shipped (MAF Configuration download)
-//   MobileApps/CUSTOMIZED/<APP>/     your apps (what builds use)
+//   Mobile/Framework/OOTB/<package>/        IBM framework sources, extracted from the image
+//   Mobile/Framework/CUSTOMIZED/<package>/  your framework (what builds use)
+//   Mobile/Framework/ootb.json              which image Mobile/Framework/OOTB came from
+//   Mobile/Apps/OOTB/<APP>/                 IBM app sources as shipped (MAF Configuration download)
+//   Mobile/Apps/CUSTOMIZED/<APP>/           your apps (what builds use)
+//   Manage/                                 Maximo Manage configuration (scripts, app exports, CHANGES.md)
 //   images/ out/ dist/ .mdt/ mdt.json targets/*.json   local only (git-ignored)
 export const P = {
   cfg: path.join(ROOT, 'mdt.json'),
@@ -25,13 +26,14 @@ export const P = {
   patches: path.join(ROOT, 'patches'),
   targets: path.join(ROOT, 'targets'),
   dist: path.join(ROOT, 'dist'),
-  fw: path.join(ROOT, 'Framework'),
-  fwOotb: path.join(ROOT, 'Framework', 'OOTB'),
-  fwCust: path.join(ROOT, 'Framework', 'CUSTOMIZED'),
-  fwMeta: path.join(ROOT, 'Framework', 'ootb.json'),
-  apps: path.join(ROOT, 'MobileApps'),
-  appsOotb: path.join(ROOT, 'MobileApps', 'OOTB'),
-  appsCust: path.join(ROOT, 'MobileApps', 'CUSTOMIZED'),
+  fw: path.join(ROOT, 'Mobile', 'Framework'),
+  fwOotb: path.join(ROOT, 'Mobile', 'Framework', 'OOTB'),
+  fwCust: path.join(ROOT, 'Mobile', 'Framework', 'CUSTOMIZED'),
+  fwMeta: path.join(ROOT, 'Mobile', 'Framework', 'ootb.json'),
+  apps: path.join(ROOT, 'Mobile', 'Apps'),
+  appsOotb: path.join(ROOT, 'Mobile', 'Apps', 'OOTB'),
+  appsCust: path.join(ROOT, 'Mobile', 'Apps', 'CUSTOMIZED'),
+  manage: path.join(ROOT, 'Manage'),
   out: appId => path.join(ROOT, 'out', appId),
   backups: appId => path.join(ROOT, '.mdt', 'backups', appId)
 };
@@ -167,7 +169,7 @@ export function readAppInfo(dir) {
   return {id: attr('id'), version: attr('version'), title: attr('title'), masId: attr('mas-id') || null, platform: pkg.graphite?.platform || null};
 }
 
-/** Apps found in MobileApps/CUSTOMIZED and MobileApps/OOTB, keyed by app id. */
+/** Apps found in Mobile/Apps/CUSTOMIZED and Mobile/Apps/OOTB, keyed by app id. */
 export function listApps() {
   const apps = {};
   for (const [kind, base] of [['cust', P.appsCust], ['ootb', P.appsOotb]]) {
@@ -189,6 +191,6 @@ export function appOf(ref) {
   const apps = listApps();
   const key = String(ref || '').toLowerCase();
   const hit = apps[key] || Object.values(apps).find(a => a.folder.toLowerCase() === key);
-  if (!ref || !hit) fail(`${ref ? `unknown app "${ref}"` : 'which app?'} (have: ${Object.keys(apps).join(', ') || 'none'}; apps live in MobileApps/CUSTOMIZED/<APP>)`);
+  if (!ref || !hit) fail(`${ref ? `unknown app "${ref}"` : 'which app?'} (have: ${Object.keys(apps).join(', ') || 'none'}; apps live in Mobile/Apps/CUSTOMIZED/<APP>)`);
   return hit;
 }

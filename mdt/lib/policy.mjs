@@ -15,8 +15,8 @@ export const LEVELS = {
   device: ['off', 'read-only', 'ask', 'auto'], // install/reload/restart on the device
   'device-ui': ['off', 'read-only', 'ask', 'auto'], // driving the app: tap, type, key, eval
   'device-data': ['ask', 'auto'], // saving/submitting/syncing records while driving (agent behavior)
-  framework: ['read-only', 'ask', 'auto'], // edits under Framework/CUSTOMIZED
-  apps: ['read-only', 'ask', 'auto'], // edits under MobileApps/CUSTOMIZED
+  framework: ['read-only', 'ask', 'auto'], // edits under Mobile/Framework/CUSTOMIZED
+  apps: ['read-only', 'ask', 'auto'], // edits under Mobile/Apps/CUSTOMIZED
   uploads: ['never', 'ask'], // mdt upload/publish, registry pushes
   rest: ['off', 'read-only', 'ask', 'auto'] // mdt rest: GET = read, anything else = write
 };
@@ -157,7 +157,7 @@ export function decide(policy, cls) {
     case 'ootb-write':
       return {key: 'ootb', level: 'pristine', decision: 'ask'};
     case 'upgrade': {
-      // writes Framework/CUSTOMIZED and MobileApps/CUSTOMIZED
+      // writes Mobile/Framework/CUSTOMIZED and Mobile/Apps/CUSTOMIZED
       const f = decide(policy, 'framework-write');
       const a = decide(policy, 'apps-write');
       return RANK[f.decision] >= RANK[a.decision] ? f : a;
@@ -186,11 +186,12 @@ export function classifyPathAll(file, cwd = ROOT) {
   const p = norm(path.isAbsolute(file) ? file : path.join(cwd, file)).replace(/\/+$/, '');
   if (PROTECTED.includes(p)) return ['policy-change'];
   const within = base => p === `${ROOT_N}/${base}` || p.startsWith(`${ROOT_N}/${base}/`);
-  if (within('framework/ootb') || p === `${ROOT_N}/framework/ootb.json` || within('mobileapps/ootb')) return ['ootb-write'];
-  if (within('framework/customized')) return ['framework-write'];
-  if (within('mobileapps/customized')) return ['apps-write'];
-  if (p === `${ROOT_N}/framework`) return ['ootb-write', 'framework-write'];
-  if (p === `${ROOT_N}/mobileapps`) return ['ootb-write', 'apps-write'];
+  if (within('mobile/framework/ootb') || p === `${ROOT_N}/mobile/framework/ootb.json` || within('mobile/apps/ootb')) return ['ootb-write'];
+  if (within('mobile/framework/customized')) return ['framework-write'];
+  if (within('mobile/apps/customized')) return ['apps-write'];
+  if (p === `${ROOT_N}/mobile/framework`) return ['ootb-write', 'framework-write'];
+  if (p === `${ROOT_N}/mobile/apps`) return ['ootb-write', 'apps-write'];
+  if (p === `${ROOT_N}/mobile`) return ['ootb-write', 'framework-write', 'apps-write'];
   return [];
 }
 
@@ -447,8 +448,8 @@ export function decideToolCall(toolName, input, policy) {
     'device-write': 'installing/reloading on the device',
     'device-ui': 'driving the app UI on the device',
     'adb-risky': 'a raw adb command that can lose device data (uninstall, pm clear, rm, settings, reboot)',
-    'framework-write': 'changing framework sources (Framework/CUSTOMIZED)',
-    'apps-write': 'changing app sources (MobileApps/CUSTOMIZED)',
+    'framework-write': 'changing framework sources (Mobile/Framework/CUSTOMIZED)',
+    'apps-write': 'changing app sources (Mobile/Apps/CUSTOMIZED)',
     'ootb-write': "changing IBM's pristine sources (OOTB: only via mdt ootb during an upgrade)",
     upgrade: 'merging a new IBM release into CUSTOMIZED',
     upload: 'uploading to a Maximo server',

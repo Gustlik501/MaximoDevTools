@@ -16,8 +16,8 @@ either file; asking the user to change it is fine.
 device: ask         # off | read-only | ask | auto   push, deploy, restore, reload, restart on the device
 device-ui: ask      # off | read-only | ask | auto   driving the app: tap, type, key, eval
 device-data: ask    # ask | auto                     saving, submitting or syncing Maximo records while testing
-framework: ask      # read-only | ask | auto         editing Framework/CUSTOMIZED
-apps: auto          # read-only | ask | auto         editing MobileApps/CUSTOMIZED
+framework: ask      # read-only | ask | auto         editing Mobile/Framework/CUSTOMIZED
+apps: auto          # read-only | ask | auto         editing Mobile/Apps/CUSTOMIZED
 uploads: ask        # never | ask                    mdt upload / publish, pushing images to a registry
 rest: read-only     # off | read-only | ask | auto   mdt rest: GET = read, anything else = write
 ```
@@ -72,16 +72,16 @@ server (UAT or prod data).
 
 ## Code rules
 
-- Layout: `Framework/OOTB` + `MobileApps/OOTB/<APP>` are IBM's pristine sources;
-  `Framework/CUSTOMIZED` + `MobileApps/CUSTOMIZED/<APP>` are the project's. Builds
+- Layout: `Mobile/Framework/OOTB` + `Mobile/Apps/OOTB/<APP>` are IBM's pristine sources;
+  `Mobile/Framework/CUSTOMIZED` + `Mobile/Apps/CUSTOMIZED/<APP>` are the project's. Builds
   use CUSTOMIZED.
-- `Maximo/` tracks Maximo Manage changes: exports in `apps/`, `system/` and `scripts/`
-  (`Maximo/README.md`). Edit `Maximo/CHANGES.md` only when the user asks for it.
+- `Manage/` tracks Maximo Manage changes: exports in `apps/`, `system/` and `scripts/`
+  (`Manage/README.md`). Edit `Manage/CHANGES.md` only when the user asks for it.
   `workspace/` holds the user's local files (specs, test docs, notes). It is git-ignored,
   and agents may read it and write scratch output there.
 - **Never edit OOTB by hand.** It only changes through `mdt ootb framework|app` during a
   Maximo update, followed by `mdt upgrade` (the `mdt-upgrade` skill).
-- Framework edits go in `Framework/CUSTOMIZED/<package>/`: minimal, LF, IBM's formatting
+- Framework edits go in `Mobile/Framework/CUSTOMIZED/<package>/`: minimal, LF, IBM's formatting
   (keeps upgrades mergeable). With `framework: read-only`, show the change as a diff and
   don't apply it.
 - `maximo-js-api` is also loaded in Node at build time (`build/commonjs`): no module-level

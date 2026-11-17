@@ -1,4 +1,4 @@
-# MobileApps/
+# Mobile/Apps/
 
 | folder | what | who changes it |
 |---|---|---|

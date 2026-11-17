@@ -55,18 +55,18 @@ function tarId(cfg, tar) {
   return id;
 }
 
-/** make sure the image Framework/OOTB came from is loaded in Podman */
+/** make sure the image Mobile/Framework/OOTB came from is loaded in Podman */
 export function ensureImage(cfg, id) {
   checkEngine(cfg);
   if (imageExists(cfg, id)) return;
   const tar = imageTars().find(t => tarId(cfg, t) === id);
-  if (!tar) fail(`image ${id.slice(0, 12)} (Framework/ootb.json) is not loaded and no tar in images/ contains it`);
+  if (!tar) fail(`image ${id.slice(0, 12)} (Mobile/Framework/ootb.json) is not loaded and no tar in images/ contains it`);
   loadImage(cfg, tar);
 }
 
 export function buildImage(cfg) {
   const meta = fwMeta();
-  if (!meta) fail('no Framework/OOTB yet: put the graphite-configuration tar into images/ and run mdt init (or mdt ootb framework)');
+  if (!meta) fail('no Mobile/Framework/OOTB yet: put the graphite-configuration tar into images/ and run mdt init (or mdt ootb framework)');
   ensureImage(cfg, meta.image);
   return meta;
 }
@@ -75,7 +75,7 @@ export function buildImage(cfg) {
 
 const isEmptyDir = d => !fs.existsSync(d) || !fs.readdirSync(d).filter(f => !f.startsWith('.')).length;
 
-/** Framework/OOTB := framework sources extracted from an image tar. */
+/** Mobile/Framework/OOTB := framework sources extracted from an image tar. */
 export function importFrameworkOotb(cfg, tarArg, {packages} = {}) {
   checkEngine(cfg);
   // no tar given: the one OOTB came from (adding packages), else the newest (first setup)
@@ -129,13 +129,13 @@ export function importFrameworkOotb(cfg, tarArg, {packages} = {}) {
       fresh.push(pkg);
     }
   }
-  info(`Framework/OOTB = graphite-configuration ${meta.version}-${meta.release}, maximo-js-api ${im.tools['maximo-js-api']}`);
-  if (fresh.length) info(`Framework/CUSTOMIZED/${fresh.join(', ')} created as a copy of OOTB`);
-  if (old && old.image !== meta.image) warn('Framework/OOTB changed: run mdt upgrade to merge it into Framework/CUSTOMIZED');
+  info(`Mobile/Framework/OOTB = graphite-configuration ${meta.version}-${meta.release}, maximo-js-api ${im.tools['maximo-js-api']}`);
+  if (fresh.length) info(`Mobile/Framework/CUSTOMIZED/${fresh.join(', ')} created as a copy of OOTB`);
+  if (old && old.image !== meta.image) warn('Mobile/Framework/OOTB changed: run mdt upgrade to merge it into Mobile/Framework/CUSTOMIZED');
   return meta;
 }
 
-/** MobileApps/OOTB/<FOLDER> := a pristine app download (zip or folder). */
+/** Mobile/Apps/OOTB/<FOLDER> := a pristine app download (zip or folder). */
 export function importAppOotb(src, {as} = {}) {
   src = path.resolve(src || '');
   if (!fs.existsSync(src)) fail('usage: mdt ootb app <download.zip | folder> [--as FOLDER]');
@@ -187,9 +187,9 @@ export function importAppOotb(src, {as} = {}) {
 // ---------------------------------------------------------------- trees & diffs
 
 export function trees() {
-  const list = [{name: 'framework', label: 'Framework', ootb: P.fwOotb, cust: P.fwCust}];
+  const list = [{name: 'framework', label: 'Mobile/Framework', ootb: P.fwOotb, cust: P.fwCust}];
   for (const a of Object.values(listApps())) {
-    list.push({name: a.id, label: `MobileApps/${a.folder}`, folder: a.folder, ootb: path.join(P.appsOotb, a.folder), cust: path.join(P.appsCust, a.folder)});
+    list.push({name: a.id, label: `Mobile/Apps/${a.folder}`, folder: a.folder, ootb: path.join(P.appsOotb, a.folder), cust: path.join(P.appsCust, a.folder)});
   }
   return list;
 }
@@ -247,8 +247,8 @@ export function isGitRepo() {
   return r.status === 0 && r.stdout.trim() === 'true';
 }
 
-const OOTB_PATHS = ['Framework/OOTB', 'Framework/ootb.json', 'MobileApps/OOTB'];
-const CUST_PATHS = ['Framework/CUSTOMIZED', 'MobileApps/CUSTOMIZED'];
+const OOTB_PATHS = ['Mobile/Framework/OOTB', 'Mobile/Framework/ootb.json', 'Mobile/Apps/OOTB'];
+const CUST_PATHS = ['Mobile/Framework/CUSTOMIZED', 'Mobile/Apps/CUSTOMIZED'];
 
 /** OOTB files that differ from <base> (the new IBM release you dropped in) */
 export function pendingOotb(base = 'HEAD') {
@@ -274,8 +274,8 @@ export function pendingOotb(base = 'HEAD') {
   return out
     .filter(e => !/(^|\/)\.gitkeep$/.test(e.path))
     .map(e => {
-      const root = e.path.startsWith('Framework/') ? 'Framework/OOTB' : (e.path.match(/^MobileApps\/OOTB\/[^/]+/) || [e.path])[0];
-      return {...e, root, initial: e.path !== 'Framework/ootb.json' && !hadFiles(root)};
+      const root = e.path.startsWith('Mobile/Framework/') ? 'Mobile/Framework/OOTB' : (e.path.match(/^Mobile\/Apps\/OOTB\/[^/]+/) || [e.path])[0];
+      return {...e, root, initial: e.path !== 'Mobile/Framework/ootb.json' && !hadFiles(root)};
     });
 }
 
@@ -290,7 +290,7 @@ const statePath = () => path.join(P.upgrades, 'state.json');
 
 /** message if OOTB was replaced but not merged into CUSTOMIZED yet */
 export function upgradePending() {
-  const pend = pendingOotb('HEAD').filter(p => p.path !== 'Framework/ootb.json' && !p.initial);
+  const pend = pendingOotb('HEAD').filter(p => p.path !== 'Mobile/Framework/ootb.json' && !p.initial);
   if (!pend.length) return null;
   const st = readJson(statePath());
   if (st && st.ootbHash === ootbHash()) return null;
@@ -300,9 +300,9 @@ export function upgradePending() {
 // ---------------------------------------------------------------- upgrade (three-way merge)
 
 function mapToCust(p) {
-  if (p.startsWith('Framework/OOTB/')) return {tree: 'framework', rel: p.slice('Framework/OOTB/'.length), cust: `Framework/CUSTOMIZED/${p.slice('Framework/OOTB/'.length)}`};
-  const m = p.match(/^MobileApps\/OOTB\/([^/]+)\/(.+)$/);
-  if (m) return {tree: m[1], rel: m[2], cust: `MobileApps/CUSTOMIZED/${m[1]}/${m[2]}`};
+  if (p.startsWith('Mobile/Framework/OOTB/')) return {tree: 'framework', rel: p.slice('Mobile/Framework/OOTB/'.length), cust: `Mobile/Framework/CUSTOMIZED/${p.slice('Mobile/Framework/OOTB/'.length)}`};
+  const m = p.match(/^Mobile\/Apps\/OOTB\/([^/]+)\/(.+)$/);
+  if (m) return {tree: m[1], rel: m[2], cust: `Mobile/Apps/CUSTOMIZED/${m[1]}/${m[2]}`};
   return null;
 }
 
@@ -330,7 +330,7 @@ export function upgrade(cfg, {base = 'HEAD', dryRun = false, force = false} = {}
   }
   const dirty = git(['status', '--porcelain', '--', ...CUST_PATHS], {allowFail: true}).stdout.trim();
   if (dirty && !force && !dryRun) fail('CUSTOMIZED has uncommitted changes: commit or stash them first, so the merge result can be reviewed and undone (or --force)');
-  const all = pendingOotb(base).filter(p => p.path !== 'Framework/ootb.json');
+  const all = pendingOotb(base).filter(p => p.path !== 'Mobile/Framework/ootb.json');
   const firstImports = [...new Set(all.filter(p => p.initial).map(p => p.root))];
   if (firstImports.length) info(`first import, nothing to merge (commit it as the starting point): ${firstImports.join(', ')}`);
   const pend = all.filter(p => !p.initial);

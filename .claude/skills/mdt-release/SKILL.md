@@ -13,7 +13,7 @@ Never upload debug builds (mdt refuses).
 ## Checklist
 
 1. `mdt status`: no pending upgrade, no conflict markers (build refuses otherwise).
-2. Framework/CUSTOMIZED and MobileApps/CUSTOMIZED committed. `release.json` records the
+2. Mobile/Framework/CUSTOMIZED and Mobile/Apps/CUSTOMIZED committed. `release.json` records the
    commit and whether those trees were dirty; mdt warns when they are.
 3. `mdt package <app>` creates a release build in `dist/<app>/<version>-<time>/`.
 4. Test that exact build: `mdt push <app> --release` (writes to the device: only if
@@ -58,7 +58,7 @@ Needed only when people also publish from the MAS Configuration app: that pod
 builds with the image's framework.
 
 ```
-mdt image build --save        # FROM the IBM image + Framework/CUSTOMIZED's changes, compiled; verified by sha256
+mdt image build --save        # FROM the IBM image + Mobile/Framework/CUSTOMIZED's changes, compiled; verified by sha256
 ```
 
 Result: tag `localhost/mdt/graphite-configuration:<version>-mdt.<time>`, a

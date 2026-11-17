@@ -2,7 +2,7 @@
 /*
  * Runs INSIDE the graphite-configuration container.
  *
- * Compares Framework/CUSTOMIZED (/framework) with Framework/OOTB (/ootb), compiles
+ * Compares Mobile/Framework/CUSTOMIZED (/framework) with Mobile/Framework/OOTB (/ootb), compiles
  * every changed or added .js with the Babel that ships in the image, and writes:
  *
  *   --apply      over /graphite/node_modules/@maximo/<pkg>/build/ejs/<file>
@@ -88,7 +88,7 @@ function main() {
   const apply = !!a.apply;
   const report = {changed: [], added: [], deleted: [], errors: []};
   if (!fs.existsSync(fwRoot)) {
-    console.log('[framework] no Framework/CUSTOMIZED: stock framework');
+    console.log('[framework] no Mobile/Framework/CUSTOMIZED: stock framework');
     return;
   }
 
