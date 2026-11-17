@@ -128,6 +128,33 @@ mdt screenshot                  # PNG (screen must be on)
 Debugging by hand: open `chrome://inspect` in Chrome on the PC and inspect *Navigator*.
 The app runs in the `navigator_Iframe` frame.
 
+## Maximo data over REST
+
+`mdt rest` calls Maximo's REST API with the API key of a target (`targets/<name>.json`):
+records the device user can't see, test data, status changes. Quoting below is Git Bash;
+from PowerShell, put JSON into a file and pass `--data @file.json`.
+
+```sh
+mdt rest GET whoami --target uat
+mdt rest GET "os/mxapiwodetail?oslc.where=wonum=\"1001\"&oslc.select=wonum,status"
+mdt rest POST os/mxapiwodetail --data @wo.json --properties wonum,href
+mdt rest PATCH os/mxapiwodetail/_V09SSy8xMDAx --data '{"description":"test"}'
+mdt rest PATCH os/mxapiwodetail/_V09SSy8xMDAx --action wsmethod:changeStatus --data '{"status":"APPR"}'
+mdt rest DELETE os/mxapiwodetail/_V09SSy8xMDAx
+```
+
+- The path is relative to `/<context>/api/`; a leading `/maximo/api/`, `oslc/` or a full
+  `href` from a response works too. `lean=1` is added. PATCH and DELETE go out as POST with
+  `x-method-override`. The response is printed as JSON; `HTTP <status>` goes to stderr, and
+  the exit code is non-zero from 400 on. `--dry-run` shows the request (secrets masked).
+- `--via local` (default) sends it from the PC with curl. `--via device` sends it from the
+  Navigator WebView on the connected device (Maximo Mobile running), for when only the
+  device reaches the server (VPN). An identity guard first checks that Maximo answers the
+  key as its owner and not as the logged-in device user; if not, GETs fall back to a
+  session-less request and writes are refused. `"restVia": "device"` makes it the default.
+- `--target` can be left out when there is only one target. `"readOnly": true` in a target
+  allows GET only.
+
 ## Agent permissions
 
 `AGENTS.md` holds the default policy; `mdt policy set key=value` (in your own terminal)
@@ -141,6 +168,7 @@ writes your per-clone choice to `AGENTS.local.md`.
 | `framework` | read-only / **ask** / auto | edits in `Framework/CUSTOMIZED` |
 | `apps` | read-only / ask / **auto** | edits in `MobileApps/CUSTOMIZED` |
 | `uploads` | never / **ask** | upload, publish, image pushes |
+| `rest` | off / **read-only** / ask / auto | `mdt rest`: GET = read; POST, PATCH, DELETE, `--action` = write |
 
 OOTB edits and policy changes always need your approval. In Claude Code a PreToolUse
 hook enforces this (`mdt/agent/policy-hook.mjs`; `.claude/settings.json` registers it).

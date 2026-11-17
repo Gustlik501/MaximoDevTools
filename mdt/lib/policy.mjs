@@ -17,10 +17,11 @@ export const LEVELS = {
   'device-data': ['ask', 'auto'], // saving/submitting/syncing records while driving (agent behavior)
   framework: ['read-only', 'ask', 'auto'], // edits under Framework/CUSTOMIZED
   apps: ['read-only', 'ask', 'auto'], // edits under MobileApps/CUSTOMIZED
-  uploads: ['never', 'ask'] // mdt upload/publish, registry pushes
+  uploads: ['never', 'ask'], // mdt upload/publish, registry pushes
+  rest: ['off', 'read-only', 'ask', 'auto'] // mdt rest: GET = read, anything else = write
 };
 
-export const DEFAULTS = {device: 'ask', 'device-ui': 'ask', 'device-data': 'ask', framework: 'ask', apps: 'auto', uploads: 'ask'};
+export const DEFAULTS = {device: 'ask', 'device-ui': 'ask', 'device-data': 'ask', framework: 'ask', apps: 'auto', uploads: 'ask', rest: 'read-only'};
 
 export function parseBlock(text) {
   const m = String(text).match(/```mdt-policy\s*\n([\s\S]*?)```/);
@@ -95,10 +96,27 @@ const MDT_CLASSES = {
   upgrade: 'upgrade'
 };
 
+// options of mdt rest that take a value (skipped when looking for the method)
+const REST_VALUE_OPTS = /^--(target|data|action|properties|via|serial)$/;
+
+/** mdt rest: GET = read; any other method, or --action, = write */
+function classifyRest(args) {
+  let method = null;
+  for (let i = 1; i < args.length && !method; i++) {
+    const a = String(args[i]);
+    if (REST_VALUE_OPTS.test(a)) i++;
+    else if (!a.startsWith('--')) method = a.toUpperCase();
+  }
+  if (!method) return null; // usage only
+  const action = args.some(a => /^--action(=|$)/.test(String(a)));
+  return method === 'GET' && !action ? 'rest-read' : 'rest-write';
+}
+
 /** Category of one mdt invocation: args = everything after `mdt`. */
 export function classifyMdt(args) {
   const [sub, sub2] = args;
   const dry = args.includes('--dry-run');
+  if (sub === 'rest') return dry ? null : classifyRest(args);
   if (sub === 'policy' && sub2 === 'set') return 'policy-change';
   if (sub === 'app' && sub2 === 'import') return 'device-read';
   if (sub === 'env' && sub2 === 'detect') return 'device-read';
@@ -130,6 +148,10 @@ export function decide(policy, cls) {
       return how('apps', {'read-only': 'deny', ask: 'ask', auto: 'allow'});
     case 'upload':
       return how('uploads', {never: 'deny', ask: 'ask'});
+    case 'rest-read':
+      return how('rest', {off: 'deny', 'read-only': 'allow', ask: 'allow', auto: 'allow'});
+    case 'rest-write':
+      return how('rest', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
     case 'policy-change':
       return {key: 'policy', level: 'user-only', decision: 'ask'};
     case 'ootb-write':
@@ -430,6 +452,8 @@ export function decideToolCall(toolName, input, policy) {
     'ootb-write': "changing IBM's pristine sources (OOTB: only via mdt ootb during an upgrade)",
     upgrade: 'merging a new IBM release into CUSTOMIZED',
     upload: 'uploading to a Maximo server',
+    'rest-read': 'reading from Maximo over REST',
+    'rest-write': 'writing to Maximo over REST',
     'registry-push': 'pushing an image to a registry',
     'policy-change': "changing the agent policy or its enforcement (user's call)"
   }[best.cls];

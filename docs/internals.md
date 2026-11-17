@@ -120,6 +120,29 @@ interoperate with IBM's ES5 classes).
 - `screencap` is black while the screen is off (`dumpsys power` → `mWakefulness`),
   and `Page.captureScreenshot` hangs then. DOM, state and console work regardless.
 
+## mdt rest
+
+- `via local`: curl with URL and headers in a temporary config file (`-K`, deleted
+  afterwards), the key in the `apikey` header. PATCH/DELETE are POST with
+  `x-method-override` (+ `patchtype: MERGE` for PATCH).
+- `via device`: the request runs in the Navigator window over CDP. Measured on Maximo
+  Mobile 9.2 / Navigator 9.2.115:
+  - `window.fetch` is IBM's `maximoFetch`: it always adds the device user's
+    `x-access-token`. Not used.
+  - `window.defaultFetch` is the native fetch polyfill (OkHttp, `FetchPlugin`): no CORS,
+    custom headers and JSON bodies go through, but it always sends the WebView's
+    session cookies (also with `credentials: 'omit'`).
+  - `XMLHttpRequest` is subject to CORS: only simple requests, so only
+    `GET ...?apikey=`; it carries no session.
+- So mdt sends with `defaultFetch` + `apikey` header after an identity guard: whoami
+  without a key (device user), whoami over XHR with `?apikey=` (key owner), whoami over
+  `defaultFetch` with the header, then whoami without a key again. If the XHR whoami
+  gets any HTTP answer but 200 (an invalid key is `400 BMXAA9549E`), the guard stops
+  there and the key never goes out with the session. If the header doesn't run as the
+  key owner, GETs use XHR and writes are refused. If the device session answers as
+  someone else afterwards (a session cookie replaced), mdt stops and says so. The XHR
+  whoami's answer is readable from the Navigator origin (Bela, 2026-11-17).
+
 ## Upload endpoints (maxdev-cli upload-app)
 
 - API key / user+password (Manage >= 7.6.1.3): `PUT

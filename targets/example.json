@@ -7,5 +7,7 @@
   "workspaceid": "masdev",
   "routingMode": "subdomain",
   "apikey": "",
-  "insecure": false
+  "insecure": false,
+  "readOnly": false,
+  "restVia": "local"
 }

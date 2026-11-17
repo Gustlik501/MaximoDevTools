@@ -13,6 +13,8 @@ import {containerRun, containerScript, engine, engineStatus} from './lib/contain
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/device.mjs';
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/adb.mjs';
 import {describeTarget, loadTarget, uploadZip} from './lib/upload.mjs';
+import {targetNames, targetSummary} from './lib/target.mjs';
+import {prepareRest, sendRest} from './lib/rest.mjs';
 import * as drive from './lib/drive.mjs';
 import {LEVELS, POLICY_FILES, classifyMdt, decide, loadPolicy, writeLocalPolicy} from './lib/policy.mjs';
 import {
@@ -143,9 +145,9 @@ function cmdStatus(cfg) {
   console.log(c.bold('\nbuild env'));
   const env = Object.entries(cfg.buildEnv);
   console.log(env.length ? env.map(([k, v]) => `  ${k}=${v}`).join('\n') : '  (none: mdt env detect | mdt env set VITE_MAS_DOMAIN=...)');
-  const targets = fs.existsSync(P.targets) ? fs.readdirSync(P.targets).filter(f => f.endsWith('.json') && f !== 'example.json') : [];
-  console.log(c.bold('upload targets'));
-  console.log(targets.length ? `  ${targets.map(f => f.replace(/\.json$/, '')).join(', ')}` : '  none (copy targets/example.json)');
+  const targets = targetNames();
+  console.log(c.bold('targets') + c.dim('  (mdt upload, mdt rest: targets/<name>.json)'));
+  console.log(targets.length ? targets.map(n => `  ${targetSummary(n)}`).join('\n') : '  none (copy targets/example.json)');
   const pol = loadPolicy().policy;
   console.log(c.bold('agent policy') + `  ${Object.entries(pol).map(([k, v]) => `${k}=${v}`).join(' ')}${hookInstalled() ? '' : c.yellow('  (hook not installed)')}`);
 }
@@ -503,13 +505,25 @@ function cmdPolicy(cfg, {pos}) {
 
 // Refuse blocked actions for non-interactive callers (agents). People in a
 // terminal are not stopped; the Claude Code hook also asks for "ask" levels.
-function enforcePolicy(argv) {
-  const cls = classifyMdt(argv.filter(a => !a.startsWith('--') || a === '--dry-run' || a === '--reload'));
+function enforcePolicy(pos, opt) {
+  const flags = ['dry-run', 'reload', 'action'].filter(k => opt[k] !== undefined).map(k => `--${k}`);
+  refuseIfBlocked(classifyMdt([...pos, ...flags]));
+}
+
+function refuseIfBlocked(cls) {
   if (!cls) return;
   const d = decide(loadPolicy().policy, cls);
   if (d.decision === 'deny' && !process.stdin.isTTY && !process.env.MDT_POLICY_OVERRIDE) {
     fail(`blocked by agent policy (${d.key}: ${d.level}). Change it with \`mdt policy set ${d.key}=...\` in your own terminal, or edit AGENTS.local.md.`);
   }
+}
+
+// ================================================================ Maximo REST
+
+async function cmdRest(cfg, {pos, opt}) {
+  const r = prepareRest(pos, opt); // checks and builds the request, sends nothing
+  if (r.via === 'device' && !opt['dry-run']) refuseIfBlocked('device-read'); // device: off also stops mdt rest --via device
+  return sendRest(cfg, r, opt);
 }
 
 // ================================================================ driving the app
@@ -610,8 +624,14 @@ drive & test the app on the device   (target = visible app; --app <id>|navigator
   console [--seconds 3] [--errors] [--reload]     logcat [--lines 200] [--grep re]
   screenshot [--webview] [--out f.png]
 
+Maximo REST   (targets/<name>.json with an API key; policy key rest: GET = read, anything else = write)
+  rest GET|POST|PATCH|DELETE <path> [--target T] [--data '<json>' | --data @file.json]
+       [--action wsmethod:changeStatus] [--properties a,b] [--via device|local] [--raw] [--dry-run]
+                              <path> after /<context>/api/: whoami, "os/mxapiwodetail?oslc.where=wonum=\\"1001\\"", an href
+                              --via device: sent from the Navigator WebView (when only the device reaches Maximo)
+
 agent policy   (AGENTS.md defaults, AGENTS.local.md per clone; enforced by the Claude Code hook)
-  policy | policy set device=auto device-ui=ask framework=read-only apps=auto uploads=never ...
+  policy | policy set device=auto device-ui=ask framework=read-only apps=auto uploads=never rest=read-only ...
 
 release
   package <app>               release build -> dist/<app>/<version>-<time>/ (binary, source zips, release.json)
@@ -624,7 +644,8 @@ options: --serial <adb serial>
 
 const VALUE_OPTS = new Set([
   'packages', 'name', 'tag', 'save', 'out', 'target', 'release', 'serial', 'as', 'to', 'base',
-  'app', 'selector', 'text', 'nth', 'xy', 'seconds', 'timeout', 'lines', 'grep', 'limit', 'text-limit', 'id', 'os', 'channel'
+  'app', 'selector', 'text', 'nth', 'xy', 'seconds', 'timeout', 'lines', 'grep', 'limit', 'text-limit', 'id', 'os', 'channel',
+  'data', 'action', 'properties', 'via'
 ]);
 
 function parseArgs(argv) {
@@ -647,7 +668,7 @@ async function main() {
   const [cmd, ...rest] = pos;
   const cfg = loadCfg();
   const a = {pos: rest, opt};
-  enforcePolicy(process.argv.slice(2));
+  enforcePolicy(pos, opt);
   switch (cmd) {
     case 'init':
       return cmdInit(cfg, a);
@@ -703,6 +724,8 @@ async function main() {
       return reload(new Device(cfg, opt).ensure(), String(rest[0] || 'navigator').toLowerCase(), {restart: !!opt.restart});
     case 'restore':
       return cmdRestore(cfg, rest[0], rest[1], opt);
+    case 'rest':
+      return cmdRest(cfg, a);
     case 'ui':
     case 'tap':
     case 'type':

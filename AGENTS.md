@@ -19,12 +19,13 @@ device-data: ask    # ask | auto                     saving, submitting or synci
 framework: ask      # read-only | ask | auto         editing Framework/CUSTOMIZED
 apps: auto          # read-only | ask | auto         editing MobileApps/CUSTOMIZED
 uploads: ask        # never | ask                    mdt upload / publish, pushing images to a registry
+rest: read-only     # off | read-only | ask | auto   mdt rest: GET = read, anything else = write
 ```
 
 | level | meaning |
 |---|---|
-| `off` | don't touch the device at all, not even to read |
-| `read-only` | look only (`mdt device`, `ui`, `screenshot`, `console`, `state`, `logcat`, `backup`); no changes |
+| `off` | don't touch the device (for `rest`: Maximo) at all, not even to read |
+| `read-only` | look only (`mdt device`, `ui`, `screenshot`, `console`, `state`, `logcat`, `backup`; for `rest`: GET); no changes |
 | `ask` | ask the user before each action of that kind and wait for an explicit yes |
 | `auto` | go ahead without asking, then report what you did |
 | `never` | not allowed; tell the user what they would have to do themselves |
@@ -60,6 +61,11 @@ server (UAT or prod data).
 - Prefer mdt for device work. Raw `adb` follows the same keys as mdt (reads:
   `device`, `shell input`: `device-ui`, anything else: `device`); uninstall, `pm clear`,
   `rm`, `settings put` and reboot always need approval.
+- Maximo data (records the device user can't see, creating test data): `mdt rest` with
+  the target's API key; `--via device` when the PC has no VPN to the server. It follows
+  `rest` (GET = read, POST/PATCH/DELETE/`--action` = write).
+- Maximo REST only through `mdt rest`: no raw `curl`/`Invoke-WebRequest` to Maximo and no
+  REST calls in `mdt eval`. The hook can't classify those; `mdt rest` follows `rest`.
 - `mdt push` backs up first; `mdt restore <app>` puts the server version back.
   Tell the user when the device runs a pushed (non-server) build.
 
@@ -87,3 +93,5 @@ server (UAT or prod data).
 - Commits are the user's: no AI attribution in commit messages or PR descriptions
   (no `Co-Authored-By:` agent trailer, no "Generated with ..." line, no agent name).
 - Uploads: `--dry-run` first, name the target environment, never a debug build.
+- Production (or production-like) targets get `"readOnly": true` in `targets/<name>.json`:
+  mdt then refuses everything but GET on them, whatever the policy.

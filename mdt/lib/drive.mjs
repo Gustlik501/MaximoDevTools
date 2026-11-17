@@ -73,8 +73,8 @@ export class Cdp {
   on(fn) {
     this.listeners.push(fn);
   }
-  async evaluate(expression) {
-    const r = await this.send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+  async evaluate(expression, timeoutMs) {
+    const r = await this.send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, timeoutMs);
     if (r.error) fail(`DevTools: ${r.error.message}`);
     if (r.result?.exceptionDetails) fail(`page error: ${r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text}`);
     return r.result?.result?.value;

@@ -74,6 +74,33 @@ mdt eval "__mdt.app.findDatasource('todaywoassignedDS').state.totalCount"
 `eval` runs in the app window and is a `device-ui` action. Keep it to reading values
 unless the user wants otherwise. Datasource names are in the app's `src/app.xml`.
 
+## Maximo data over REST
+
+For data the device user can't see (security, saved queries, inspection results) or
+test data to set up (work orders, assignments, status changes), use `mdt rest`, not
+`mdt eval` with the app's REST client and not raw curl. It uses the API key of
+`targets/<name>.json` and follows the policy key `rest` (GET = read, anything else =
+write). A target with `"readOnly": true` allows GET only.
+
+```
+mdt rest GET whoami --target bela --via device       # who the key runs as
+mdt rest GET "os/mxapiwodetail?oslc.where=wonum=\"1001\"&oslc.select=wonum,status,href"
+mdt rest POST os/mxapiwodetail --data @wo.json --properties wonum,href
+mdt rest PATCH <href> --action wsmethod:changeStatus --data '{"status":"APPR"}'
+mdt rest PATCH <href> --data '{"description":"x"}' --dry-run   # show the request only
+```
+
+- `--via device` sends from the Navigator WebView when the PC can't reach the server
+  (no VPN); `"restVia": "device"` in the target makes it the default. Maximo Mobile must
+  be running.
+- It prints `[mdt] as <login> via device`. If Maximo answers the key as the device user,
+  GETs fall back to a session-less request and writes are refused: report it, don't work
+  around it.
+- Paths are relative to `/<context>/api/`; an `href` from a response works as is. Write
+  JSON with quotes into a file and pass `--data @file.json`.
+- Test data you create counts like saving in the app: report what you created (hrefs),
+  and remove or close it when the user wants that.
+
 ## When things don't line up
 
 | symptom | do |
