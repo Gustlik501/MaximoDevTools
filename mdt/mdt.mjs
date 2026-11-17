@@ -14,12 +14,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import * as proj from './lib/config/mobile.mjs';
+import * as manageScripts from './lib/config/manage-scripts.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
 import {describeTarget, loadTarget, uploadZip} from './lib/comm/upload.mjs';
 import {targetNames, targetSummary} from './lib/comm/target.mjs';
-import {prepareRest, sendRest} from './lib/comm/rest.mjs';
+import {prepareRest, restSession, sendRest} from './lib/comm/rest.mjs';
 import * as drive from './lib/comm/drive.mjs';
 import {ALIASES, LEVELS, OPTIONAL, POLICY_FILES, classifyMdt, decide, loadPolicy, writeLocalPolicy} from './lib/policy.mjs';
 import {
@@ -544,13 +545,23 @@ async function cmdRest(cfg, {pos, opt}) {
 // ================================================================ Maximo Manage configuration (Manage/)
 
 // one entry per Manage part (and one in MANAGE_PARTS, lib/policy.mjs, for its import key)
-const MANAGE = {};
+const MANAGE = {
+  scripts: {export: manageScripts.exportScripts, diff: manageScripts.diffScripts, import: manageScripts.importScripts}
+};
 
-async function cmdManage(cfg, {pos}) {
-  const [verb, part] = pos;
+async function cmdManage(cfg, {pos, opt}) {
+  const [verb, part, ...names] = pos;
   if (!verb || verb === 'help') return void process.stdout.write(HELP.manage);
   if (!['export', 'diff', 'import'].includes(verb)) fail(`unknown: mdt manage ${verb} (export | diff | import <part>)`);
-  fail(`unknown Manage part "${part || ''}" (parts: ${Object.keys(MANAGE).join(', ') || 'none yet'})`);
+  if (!part) fail(`usage: mdt manage ${verb} <part> [NAME...] [--target T]   parts: ${Object.keys(MANAGE).join(', ')}`);
+  if (!MANAGE[part]) fail(`unknown Manage part "${part}" (parts: ${Object.keys(MANAGE).join(', ')})`);
+  const s = restSession(cfg, opt);
+  if (s.via === 'device') refuseIfBlocked('device-read'); // the requests go through the device (adb shell + forward)
+  try {
+    await MANAGE[part][verb](s, names.map(n => String(n).toUpperCase()), opt);
+  } finally {
+    s.close();
+  }
 }
 
 // ================================================================ driving the app
@@ -625,7 +636,7 @@ namespaces
             publish, ootb, upgrade, diff, app import, image build, env, backup, restore, reload
   device    the connected Android device: status, adb, ui, tap, type, key, scroll, wait, state,
             eval, console, screenshot, logcat
-  manage    Maximo Manage configuration (Manage/): export | diff | import <part>
+  manage    Maximo Manage configuration (Manage/): export | diff | import <part>   parts: scripts
   rest      Maximo REST with a target's API key: mdt rest GET|POST|PATCH|DELETE <path>
 
 general
@@ -637,7 +648,7 @@ general
 project layout
   Mobile/Framework/OOTB  Mobile/Framework/CUSTOMIZED      IBM framework / yours (builds use CUSTOMIZED)
   Mobile/Apps/OOTB/<APP>  Mobile/Apps/CUSTOMIZED/<APP>    IBM app / yours
-  Manage/                                                 Maximo Manage configuration
+  Manage/scripts/<NAME>.py|js  Manage/launchpoints/<NAME>.yaml   automation scripts / their settings and launch points
 `,
   mobile: `mdt mobile: Maximo Mobile apps and framework   (Mobile/Framework, Mobile/Apps)
 
@@ -679,10 +690,17 @@ drive & test the app   (target = the visible app; --app <id>|navigator)
 `,
   manage: `mdt manage: Maximo Manage configuration in Manage/, part by part   (targets/<name>.json, as mdt rest)
 
-  export | diff | import <part> [NAME...] [--target T]
+scripts   automation scripts: Manage/scripts/<NAME>.py|js + Manage/launchpoints/<NAME>.yaml
+  export scripts [NAME...] [--target T]     Maximo -> files (all scripts without NAMEs) + drift baseline in .mdt/manage/<target>/
+  diff scripts [NAME...] [--target T]       Maximo vs the files (unified diff): changed, only here, only in Maximo,
+                                            and drift: changed in Maximo after the last export
+  import scripts [NAME...] [--target T] [--dry-run] [--yes] [--force]
+                                            files -> Maximo: PATCH what differs, POST new scripts; never deletes.
+                                            Stops for scripts changed in Maximo since the export (--force overrides).
+                                            Asks before sending (--yes for non-interactive callers); re-exports after.
 
-  Policy: rest (reading Maximo), manage (writing Manage/), manage-import or
-  manage-import-<part>, and rest (writing to Maximo: both must allow it).
+  --via device|local [--serial S]: as for mdt rest. Policy: rest (reading Maximo), manage (writing Manage/),
+  manage-import or manage-import-<part>, and rest (writing to Maximo: both must allow it).
 `,
   rest: `mdt rest: Maximo REST   (targets/<name>.json with an API key; policy key rest: GET = read, anything else = write)
 

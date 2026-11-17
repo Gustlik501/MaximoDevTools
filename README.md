@@ -10,8 +10,9 @@ part by part. Two parts so far:
   customizations by hand. Builds run inside IBM's own `mas/graphite-configuration` image,
   so the toolchain is exactly what MAS uses. You can test on a device over adb and ship to
   Maximo.
-- **Manage**: Maximo Manage configuration as files: Application Designer exports,
-  scripts and a change log for what has no export; `mdt manage` grows part by part.
+- **Manage**: Maximo Manage configuration as files: automation scripts with their launch
+  points (`mdt manage export|diff|import scripts`), Application Designer exports and a
+  change log for what has no export.
 
 ```
 mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace> <command>    Git Bash / macOS / Linux
@@ -21,7 +22,7 @@ mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace>
 |---|---|
 | `mdt mobile` | `build`, `push`, `deploy`, `package`, `upload`, `publish`, `ootb`, `upgrade`, `diff`, `app import`, `image build`, `env`, `backup`, `restore`, `reload` |
 | `mdt device` | `status`, `adb`, `ui`, `tap`, `type`, `key`, `scroll`, `wait`, `state`, `eval`, `console`, `screenshot`, `logcat` |
-| `mdt manage` | `export`, `diff`, `import` + a part |
+| `mdt manage` | `export`, `diff`, `import` + a part (`scripts`) |
 | `mdt rest` | `GET\|POST\|PATCH\|DELETE <path>`: Maximo REST with a target's API key |
 | general | `init`, `doctor`, `status`, `policy`, `help` |
 
@@ -39,7 +40,7 @@ Mobile/
   Apps/
     OOTB/TECHMOBILE/   IBM app sources as shipped (MAF Configuration download)        (mdt mobile ootb app)
     CUSTOMIZED/TECHMOBILE/   your app; builds, pushes and publishes use it            (you)
-Manage/                Maximo Manage configuration: apps/, system/, scripts/, CHANGES.md
+Manage/                Maximo Manage configuration: scripts/ + launchpoints/ (mdt manage), apps/, system/, CHANGES.md
 images/                IBM image tars (local only, 3.5 GB each)
 patches/               mdt mobile diff output: what you changed vs OOTB, per tree (review)
 targets/               Maximo environments (local only: credentials)
@@ -80,7 +81,9 @@ forwards. Use one adb for everything: start scrcpy with `ADB=<mdt's adb.exe>`, o
      with it.
    - mdt warns if a download isn't really pristine (`*.delta.xml` files, or `src/`
      differs from `ibm-config/src/`).
-4. **Commit the starting point.** Run `git add -A && git commit -m "Baseline"`, then
+4. **Manage.** With a target in `targets/<name>.json`: `mdt manage export scripts --target <name>`
+   writes every automation script into `Manage/`.
+5. **Commit the starting point.** Run `git add -A && git commit -m "Baseline"`, then
    `git tag ootb-<version>`.
 
 Also: `mdt mobile app import <id>` copies an app from the connected device, and `mdt mobile env detect`
@@ -145,6 +148,27 @@ mdt device screenshot                  # PNG (screen must be on)
 
 Debugging by hand: open `chrome://inspect` in Chrome on the PC and inspect *Navigator*.
 The app runs in the `navigator_Iframe` frame.
+
+## Manage: automation scripts
+
+```sh
+mdt manage export scripts --target uat          # every script -> Manage/scripts/<NAME>.py|js + Manage/launchpoints/<NAME>.yaml
+mdt manage diff scripts --target uat            # Maximo vs the files: unified diff, and what changed in Maximo since the export
+mdt manage import scripts MYSCRIPT --target uat --dry-run   # what an import would send
+mdt manage import scripts MYSCRIPT --target uat # PATCH what differs (POST if new), then re-export it
+```
+
+- `Manage/scripts/<NAME>.<ext>` is the source exactly as in Maximo (LF line ends, a final
+  newline). `Manage/launchpoints/<NAME>.yaml` holds the script's settings, its variables and
+  its launch points with their variables, in a fixed key order; a comment after a value is
+  Maximo's description of it. Hand-edit either and import.
+- Export also writes a drift baseline to `.mdt/manage/<target>/` (local only). `diff`
+  reports scripts changed in Maximo after the last export, and `import` stops for them
+  and shows both sides; `--force` overrides.
+- Import never deletes scripts, variables or launch points; it lists what exists in
+  Maximo only. It asks before sending (`--yes` for non-interactive callers). A target with
+  `"readOnly": true` refuses imports.
+- Without NAMEs, export and diff cover all scripts and import every local one.
 
 ## Maximo data over REST
 
@@ -224,7 +248,8 @@ override that MAS's operator accepts. IBM support won't cover a modified framewo
 
 ## More
 
-- `docs/internals.md`: how mdt, the image, the build, the device and the upload work.
+- `docs/internals.md`: how the image, the build, the device, the upload and the Manage
+  export/import work.
 - `CLAUDE.md`, `.claude/skills/`: `mdt-setup`, `mdt-upgrade`, `mdt-framework`,
   `mdt-device`, `mdt-test`, `mdt-release`.
 - `mdt help`: every command.

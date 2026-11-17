@@ -1,6 +1,6 @@
 ---
 name: mdt-setup
-description: Set up a Maximo project (Mobile + Manage) from the MaximoDevTools template - new private repo, graphite-configuration image tar into images/, Mobile/Framework/OOTB from the image, pristine app downloads into Mobile/Apps/OOTB, the customized apps into Mobile/Apps/CUSTOMIZED, build env, first commit. Also prerequisites (Node, Podman, adb) and `mdt init` / `mdt doctor` problems.
+description: Set up a Maximo project (Mobile + Manage) from the MaximoDevTools template - new private repo, graphite-configuration image tar into images/, Mobile/Framework/OOTB from the image, pristine app downloads into Mobile/Apps/OOTB, the customized apps into Mobile/Apps/CUSTOMIZED, build env, the first Manage scripts export, first commit. Also prerequisites (Node, Podman, adb) and `mdt init` / `mdt doctor` problems.
 ---
 
 # Setting up a project
@@ -28,8 +28,11 @@ IBM code; a project repo does, so it must be private.
      name must match the OOTB one.
    - Sources of what's deployed: `mdt mobile app import <id>` (from the device, read-only)
      puts them in CUSTOMIZED.
-4. `mdt status`, then `mdt mobile diff` (what's customized vs OOTB) and `mdt mobile build <app>`.
-5. Suggest the first commit: `git add -A && git commit -m "Baseline ..."`, then
+4. **Manage** (when the project changes Maximo Manage too): a target in
+   `targets/<name>.json` (`targets/README.md`), then `mdt manage export scripts --target <name>`
+   writes every automation script into `Manage/scripts/` and `Manage/launchpoints/`.
+5. `mdt status`, then `mdt mobile diff` (what's customized vs OOTB) and `mdt mobile build <app>`.
+6. Suggest the first commit: `git add -A && git commit -m "Baseline ..."`, then
    `git tag ootb-<version>`. Upgrades use OOTB at the last commit as their merge base,
    so OOTB must be committed before the next IBM release is dropped in.
 

@@ -18,6 +18,9 @@
 // Host name, SNI, certificate check and Host header stay those of the server: TLS is
 // end to end, the device only copies bytes and no app session is involved. The relay
 // and the forward live only for the one request.
+//
+// restSession(): the same for mdt commands that send several requests (mdt manage):
+// parsed JSON back, one tunnel for the whole session.
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -31,6 +34,7 @@ export const USAGE =
 const TIMEOUT_S = 120; // one request
 const RELAY_WAIT_MS = 5000; // until the relay on the device listens
 const RELAY_LIFETIME_S = TIMEOUT_S + 30; // the relay ends by itself even if mdt is killed without cleanup
+const SESSION_RELAY_S = 600; // a restSession's relay (several requests); renewed before it runs out
 
 // stdout carries the response only; everything else goes to stderr
 const note = (...a) => console.error(c.dim('[mdt]'), ...a);
@@ -141,10 +145,78 @@ export function prepareRest(pos, opt) {
   if (!METHODS.includes(m)) fail(USAGE);
   const t = pickTarget(opt.target);
   if (t.readOnly && m !== 'GET') fail(`target ${t.name} is read-only ("readOnly": true in ${rel(t.file)}): GET only. Nothing was sent.`);
-  const via = String(opt.via && opt.via !== true ? opt.via : t.restVia || 'local').toLowerCase();
-  if (via !== 'device' && via !== 'local') fail(`--via device|local (got ${via})`);
+  const via = viaOf(t, opt);
   const req = buildRequest(t, m, input, opt);
   return {t, req, via};
+}
+
+/** --via, else the target's restVia, else local */
+function viaOf(t, opt) {
+  const via = String(opt.via && opt.via !== true ? opt.via : t.restVia || 'local').toLowerCase();
+  if (via !== 'device' && via !== 'local') fail(`--via device|local (got ${via})`);
+  return via;
+}
+
+/**
+ * Maximo REST for mdt commands (mdt manage ...): JSON in, parsed JSON out, errors as
+ * MdtError. Via device, one tunnel serves every request of the session (renewed before
+ * the relay's own time limit); close() removes it. Nothing is sent before request().
+ */
+export function restSession(cfg, opt = {}) {
+  const t = pickTarget(opt.target);
+  const via = viaOf(t, opt);
+  const mask = masker(secretsOf(t));
+  let dev = null;
+  let tn = null;
+  let opened = 0;
+  const onSignal = () => {
+    tn?.close();
+    process.exit(130);
+  };
+  const close = () => {
+    tn?.close();
+    tn = null;
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  };
+  const tunnel = async () => {
+    // a request must end before the relay's `timeout` does
+    if (tn && Date.now() - opened > (SESSION_RELAY_S - TIMEOUT_S - 10) * 1000) {
+      tn.close();
+      tn = null;
+    }
+    if (tn) return tn;
+    dev ??= new Device(cfg, opt).select();
+    tn = await openTunnel(dev, t.domain, serverPort(t), SESSION_RELAY_S);
+    opened = Date.now();
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+    note(`tunnel: 127.0.0.1:${tn.lp} -> device ${tn.serial} port ${tn.dp} -> ${t.domain}:${serverPort(t)}`);
+    return tn;
+  };
+  /** {status, json, location}; fails on HTTP >= 400 */
+  const request = async (method, input, {data, properties} = {}) => {
+    const m = String(method).toUpperCase();
+    if (t.readOnly && m !== 'GET') fail(`target ${t.name} is read-only ("readOnly": true in ${rel(t.file)}): GET only. Nothing was sent.`);
+    const req = buildRequest(t, m, input, {data: data === undefined ? undefined : JSON.stringify(data), properties});
+    const res = via === 'device' ? curlRest(t, req, mask, await tunnel()) : curlRest(t, req, mask);
+    if (!res.status) fail(`no response: ${res.error || 'request failed'}`);
+    const text = String(res.body ?? '');
+    let json = null;
+    try {
+      json = text.trim() ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    if (res.status >= 400) {
+      const msg = maximoError(text);
+      fail(`${m} ${mask(input)}: HTTP ${res.status}${msg ? `: ${msg}` : text.trim() ? `: ${text.trim().slice(0, 300)}` : ''}`);
+    }
+    return {status: res.status, json, location: res.location};
+  };
+  return {target: t, via, request, close};
 }
 
 export async function sendRest(cfg, {t, req, via}, opt) {
@@ -256,16 +328,16 @@ function listening(dev) {
 }
 
 /** the relay's command line (bounded by timeout), and a pkill pattern for it that doesn't match the pkill's own shell */
-const relayCmd = (dp, host, port) => `timeout ${RELAY_LIFETIME_S} toybox nc -L -s 127.0.0.1 -p ${dp} toybox nc ${host} ${port}`;
+const relayCmd = (dp, host, port, lifetime = RELAY_LIFETIME_S) => `timeout ${lifetime} toybox nc -L -s 127.0.0.1 -p ${dp} toybox nc ${host} ${port}`;
 const relayPattern = dp => `nc -L -s 127.0.0.1 -p ${String(dp).slice(0, -1)}[${String(dp).slice(-1)}] `;
 
 /** relay on the device + adb forward: {serial, dp, lp, close()}. Nothing on the device changes but these two. */
-async function openTunnel(dev, host, port) {
+async function openTunnel(dev, host, port, lifetime = RELAY_LIFETIME_S) {
   const busy = listening(dev);
   let dp;
   do dp = 20000 + Math.floor(Math.random() * 10000);
   while (busy.has(dp));
-  const child = spawn(dev.adb, dev.args(['shell', relayCmd(dp, host, port)]), {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true});
+  const child = spawn(dev.adb, dev.args(['shell', relayCmd(dp, host, port, lifetime)]), {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true});
   let stderr = '';
   let exited = null;
   child.stderr.on('data', d => (stderr += d));

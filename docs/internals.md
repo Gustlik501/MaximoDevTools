@@ -1,8 +1,8 @@
-# How it works: image, build, device, upload
+# How it works: image, build, device, upload, Manage
 
 Findings from taking apart `mas/graphite-configuration` 2.5.15-29871 and a
-debuggable Maximo Mobile 1.0.14 on Android 16. Versions move with every MAS
-update; the structure has been stable.
+debuggable Maximo Mobile 1.0.14 on Android 16, and from Maximo Manage 9.x
+(MXAPIAUTOSCRIPT). Versions move with every MAS update; the structure has been stable.
 
 ## mdt itself
 
@@ -15,7 +15,7 @@ mdt/lib/comm/          communicators, they move data and know nothing about its 
                        adb.mjs, device.mjs (push, reload, backup), drive.mjs (ui, tap, ...),
                        rest.mjs (Maximo REST, local or via the device), target.mjs, upload.mjs
 mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
-                       upgrade, image); Manage parts as manage-<part>.mjs
+                       upgrade, image), manage-scripts.mjs, yaml.mjs
 mdt/agent/             policy-hook.mjs (Claude Code PreToolUse hook), claude-settings.json
 mdt/container/         scripts that run inside the graphite-configuration container
 ```
@@ -223,6 +223,51 @@ interoperate with IBM's ES5 classes).
   app, and mdt compiles customized framework files into that build too. Module-level
   `window` access throws there, and the failure surfaces as
   `No Transformer for maximo-datasource` (the transformer's import chain fails).
+
+## Manage scripts (MXAPIAUTOSCRIPT)
+
+- Export: `GET os/mxapiautoscript?oslc.select=*&oslc.pageSize=500&oslc.orderBy=+autoscript`
+  (pages followed through `responseInfo.nextPage`; with NAMEs `oslc.where=autoscript in [...]`).
+  `oslc.select=*` returns everything in one go: the script, `autoscriptvars` and
+  `scriptlaunchpoint` with their `launchpointvars`. 218 scripts are about 1.7 MB.
+- Files: `Manage/scripts/<NAME>.<ext>` (`python`/`jython` = py, `javascript`/`nashorn` = js,
+  else txt) is `source` with CRLF turned into LF and a final newline; Maximo keeps CRLF in
+  about a third of the sources, so this normalization is applied on both sides of every
+  comparison. `Manage/launchpoints/<NAME>.yaml` holds every other non-empty field in a fixed
+  key order, `variables` and `launchpoints` sorted by name, `*_description` as a comment
+  after its value. Left out: `href`, `localref`, `_rowstamp`, `*_collectionref`, numeric
+  `*id`, `statusdate`, `binaryscriptsource`.
+- YAML: `lib/config/yaml.mjs` writes and reads the subset used (mappings, lists, scalars,
+  quoted strings, `|` block literals for multi-line conditions). Strings that look like
+  numbers, booleans, null or dates are quoted (`version: '1.0'`, `eventtype: '4'`), so the
+  types survive. Hand-written variants (lists at the key's indent, comments) parse too;
+  flow collections, anchors and folded `>` scalars are refused.
+- Drift baseline: `.mdt/manage/<target>/scripts.json` holds per script the `_rowstamp` and
+  `changedate` of the script, the rowstamps of its launch points and of its variables
+  (`<launch point>/<var>` for launch point variables), and sha256 of the exported files;
+  `base/` keeps the exported files. A script whose stamps differ was changed in Maximo
+  after the export.
+- Import compares the parsed local YAML with the server record rendered the same way and
+  sends only the differences: `PATCH os/mxapiautoscript/<id>` (`x-method-override: PATCH`,
+  `patchtype: MERGE`) with the changed fields, `autoscriptvars` matched by `varname`,
+  `scriptlaunchpoint` by `launchpointname` with their `launchpointvars` by `varname` (the
+  object structure's keys are `autoscript`+`varname`, `autoscript`+`launchpointname` and
+  `autoscript`+`launchpointname`+`varname`). A field removed from the YAML is sent as an
+  empty string when it is a string, otherwise left alone. New scripts are one
+  `POST os/mxapiautoscript`. Fields Maximo sets (`createdby`, `createddate`, `changeby`,
+  `changedate`, `userdefined`, owner/creator e-mail and phone) are shown, never sent.
+- Hrefs can come back with another host name than the target's (a `-ui` route, for
+  example): mdt sends their path, not the URL.
+- ACTION launch points: `actionname` is a non-persistent field of `SCRIPTLAUNCHPOINT` in
+  MXAPIAUTOSCRIPT ("the action is named after the launch point unless you name an existing
+  one; it is created with the launch point"). Maximo reads it only when it creates a launch
+  point and never returns it, so exported YAML has no action name. For a new ACTION launch
+  point, `actionname: <ACTION>` in the YAML reuses an existing action; without it Maximo
+  creates one named after the launch point. On existing launch points `actionname` is
+  ignored. `add`, `update`, `delete`, `eventtype`, `evcontext`, `attributeevent` are also
+  non-persistent (the UI's helper fields); `objectevent` is what is stored.
+- Import never deletes scripts, variables or launch points: it lists what exists only in
+  Maximo.
 
 ## Gotchas
 

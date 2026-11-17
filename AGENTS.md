@@ -5,7 +5,7 @@ Manage), driven by the `mdt` CLI (`mdt.cmd` on Windows, `./mdt.sh` elsewhere):
 `mdt mobile ...` (apps and framework; builds run inside IBM's graphite-configuration
 image), `mdt device ...` (the connected device), `mdt manage ...` (Manage configuration),
 `mdt rest ...` (Maximo REST). Usage: README.md, `mdt help <namespace>`. How the image,
-build, device and upload work: docs/internals.md. Run `mdt status`
+build, device, upload and Manage export/import work: docs/internals.md. Run `mdt status`
 and `mdt policy` before you start.
 
 ## Permission policy (the user decides)
@@ -90,8 +90,13 @@ server (UAT or prod data).
 - Layout: `Mobile/Framework/OOTB` + `Mobile/Apps/OOTB/<APP>` are IBM's pristine sources;
   `Mobile/Framework/CUSTOMIZED` + `Mobile/Apps/CUSTOMIZED/<APP>` are the project's. Builds
   use CUSTOMIZED.
-- `Manage/` tracks Maximo Manage changes: exports in `apps/`, `system/` and `scripts/`
-  (`Manage/README.md`). Edit `Manage/CHANGES.md` only when the user asks for it.
+- `Manage/` tracks Maximo Manage configuration (`Manage/README.md`): automation scripts in
+  `scripts/` + `launchpoints/` (`mdt manage export|diff|import scripts`), Application
+  Designer exports in `apps/` and `system/`. Edit `Manage/CHANGES.md` only when the user
+  asks for it. Before an import: `mdt manage diff scripts`, then `import --dry-run`, and
+  name the target. Without a terminal, import needs `--yes`: pass it only when the policy
+  allows the import (under `ask` the user's approval is that yes). Don't use `--force`
+  (it overwrites changes made in Maximo since the export) unless the user said so.
 - `workspace/` holds the user's local files (specs, test docs, notes). It is git-ignored,
   and agents may read it and write scratch output there.
 - **Never edit OOTB by hand.** It only changes through `mdt mobile ootb framework|app` during a
@@ -110,4 +115,4 @@ server (UAT or prod data).
   (no `Co-Authored-By:` agent trailer, no "Generated with ..." line, no agent name).
 - Uploads: `--dry-run` first, name the target environment, never a debug build.
 - Production (or production-like) targets get `"readOnly": true` in `targets/<name>.json`:
-  mdt then refuses everything but GET on them, whatever the policy.
+  mdt then refuses everything but GET on them (no imports either), whatever the policy.
