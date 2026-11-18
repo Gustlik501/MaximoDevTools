@@ -7,7 +7,7 @@
  * every non-JS asset (json, png, css, ...) next to them. The result becomes
  * Mobile/Framework/OOTB.
  *
- * usage: extract-framework.cjs --packages maximo-js-api,react-components --out /out/ootb
+ * usage: extract-framework.cjs --packages maximo-js-api,react-components,map-component --out /out/ootb
  *          [--modules /graphite/node_modules/@maximo] [--info /out/extract.json]
  */
 'use strict';
@@ -41,7 +41,7 @@ function writeFile(p, data) {
 function main() {
   const a = args();
   const modules = a.modules || '/graphite/node_modules/@maximo';
-  const packages = String(a.packages || 'maximo-js-api,react-components').split(',').filter(Boolean);
+  const packages = String(a.packages || 'maximo-js-api,react-components,map-component').split(',').filter(Boolean);
   if (!a.out) throw new Error('--out is required');
   const info = {};
   for (const pkg of packages) {

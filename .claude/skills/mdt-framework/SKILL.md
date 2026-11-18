@@ -14,10 +14,13 @@ Mobile/Framework/CUSTOMIZED/<package>/  the project's framework: edit here
                       platform/browser|mas/, device/, auth/, localize/, util/
   react-components/   ui/<Component>/ (Button, Card, Dialog, Table ...), layout/ (Page,
                       Templates, XMLCanvas, Login), app/ (Shell, Router), hooks/
+  map-component/      framework/ (esri/ renderers, LayerInfo, OfflineArea, Query),
+                      react/Layer/Arcgis/ (feature, tile, group layers), processor/ (map-* tags)
 ```
 
-More packages: `mdt mobile ootb framework --packages maximo-js-api,react-components,map-component`
-(re-extracts OOTB with the extra package and copies it to CUSTOMIZED if it's new there).
+Default packages: maximo-js-api, react-components, map-component (every @maximo package with
+source maps). A project extracted before map-component was a default gets it on the next
+`mdt mobile ootb framework` (re-extracts OOTB and copies a new package to CUSTOMIZED).
 
 ## Permission
 

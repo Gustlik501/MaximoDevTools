@@ -39,7 +39,8 @@ export const P = {
 };
 
 export const APP_ID_RE = /^[a-z0-9][a-z0-9_-]*$/i;
-export const DEFAULT_PACKAGES = ['maximo-js-api', 'react-components'];
+// every @maximo package that ships build/ejs with one-source .js.map files (the runtime framework)
+export const DEFAULT_PACKAGES = ['maximo-js-api', 'react-components', 'map-component'];
 
 // ---------------------------------------------------------------- logging
 

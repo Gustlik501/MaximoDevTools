@@ -87,7 +87,8 @@ export function importFrameworkOotb(cfg, tarArg, {packages} = {}) {
   if (!imageExists(cfg, id)) loadImage(cfg, tar);
   const im = inspectImage(cfg, id);
   const old = fwMeta();
-  const pkgs = packages || old?.packages || DEFAULT_PACKAGES;
+  // existing projects keep their extra packages and pick up new defaults on the next import
+  const pkgs = packages || [...new Set([...DEFAULT_PACKAGES, ...(old?.packages || [])])];
 
   const tmp = path.join(P.tmp, `ootb-${stamp()}`);
   fs.mkdirSync(tmp, {recursive: true});
