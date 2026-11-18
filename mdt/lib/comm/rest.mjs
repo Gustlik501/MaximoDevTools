@@ -6,7 +6,7 @@
 //   GET     as is
 //   POST    creates (JSON body)
 //   PATCH   POST + x-method-override: PATCH + patchtype: MERGE
-//   DELETE  POST + x-method-override: DELETE
+//   DELETE  a real HTTP DELETE (Maximo ignores x-method-override: DELETE on a POST: 200, nothing deleted)
 //
 // Policy key `rest` (GET = read, anything else = write). A target with
 // "readOnly": true refuses everything but GET, whatever the policy.
@@ -124,14 +124,13 @@ export function buildRequest(t, method, input, opt = {}) {
   const headers = [...auth.headers, 'accept: application/json'];
   if (body !== null) headers.push('content-type: application/json');
   if (m === 'PATCH') headers.push('x-method-override: PATCH', 'patchtype: MERGE');
-  if (m === 'DELETE') headers.push('x-method-override: DELETE');
   if (opt.properties !== undefined) headers.push(`properties: ${opt.properties}`);
   return {
     method: m,
-    httpMethod: m === 'GET' ? 'GET' : 'POST',
+    httpMethod: m === 'GET' || m === 'DELETE' ? m : 'POST',
     url: `${maximoBase(t)}/${auth.api}/${q}`,
     headers,
-    body: m === 'GET' ? null : (body ?? ''),
+    body: m === 'GET' || m === 'DELETE' ? null : (body ?? ''),
     auth
   };
 }

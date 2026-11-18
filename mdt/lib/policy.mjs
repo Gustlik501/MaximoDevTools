@@ -440,7 +440,7 @@ export function classifyCommand(cmdline, cwd = ROOT, depth = 0) {
     if (!seg.cmd) continue;
     if (CD.has(seg.cmd)) {
       const to = seg.args.find(a => !a.startsWith('-'));
-      if (to) dir = path.resolve(dir, to);
+      if (to) dir = path.resolve(dir, to.replace(/^\/([a-z])(\/|$)/i, '$1:/')); // Git Bash /c/Users -> c:/Users, /c -> c:/
       continue;
     }
     const margs = mdtArgsOf(seg);
