@@ -20,7 +20,7 @@ import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restore
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
 import {describeTarget, loadTarget, uploadZip} from './lib/comm/upload.mjs';
 import {targetNames, targetSummary} from './lib/comm/target.mjs';
-import {prepareRest, restSession, sendRest} from './lib/comm/rest.mjs';
+import {openTunnel, prepareRest, restSession, sendRest, serverPort, viaOf} from './lib/comm/rest.mjs';
 import * as drive from './lib/comm/drive.mjs';
 import {ALIASES, LEVELS, OPTIONAL, POLICY_FILES, classifyMdt, decide, loadPolicy, writeLocalPolicy} from './lib/policy.mjs';
 import {
@@ -344,7 +344,31 @@ async function cmdUpload(cfg, appRef, opt) {
   console.log(`release ${rel(dir)}: ${rj.appId} ${rj.version}, framework OOTB ${rj.ootb?.framework}, ${rj.framework ? `${rj.framework.changed.length + rj.framework.added.length} customized framework file(s)` : 'stock framework'}, commit ${rj.commit || '?'}${rj.dirty ? ' (dirty)' : ''}`);
   console.log(`target  ${describeTarget(t)}`);
   if (!opt.yes && !opt['dry-run']) await confirm(`Upload ${rj.appId} ${rj.version} to ${t.name}? Type the app id to confirm:`, rj.appId);
-  uploadZip(t, {appId: rj.appId, masId: rj.app?.masId, version: rj.version, description: rj.app?.title}, zip, {dryRun: !!opt['dry-run']});
+  const meta = {appId: rj.appId, masId: rj.app?.masId, version: rj.version, description: rj.app?.title};
+  // like mdt rest: --via device (or the target's restVia) sends the same curl through a tunnel on the device
+  const via = viaOf(t, opt);
+  if (via !== 'device' || opt['dry-run']) {
+    if (via === 'device') info(`via device: relay on the device to ${t.domain}:${serverPort(t)} + adb forward`);
+    uploadZip(t, meta, zip, {dryRun: !!opt['dry-run']});
+  } else {
+    const dev = new Device(cfg, opt).select();
+    const port = serverPort(t);
+    const tn = await openTunnel(dev, t.domain, port, 900);
+    const onSignal = () => {
+      tn.close();
+      process.exit(130);
+    };
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+    try {
+      info(`tunnel: 127.0.0.1:${tn.lp} -> device ${tn.serial} port ${tn.dp} -> ${t.domain}:${port}`);
+      uploadZip(t, meta, zip, {tunnel: {lp: tn.lp, port}});
+    } finally {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+      tn.close();
+    }
+  }
   if (!opt['dry-run']) {
     fs.appendFileSync(path.join(dir, 'uploads.log'), `${new Date().toISOString()} ${t.name} ${t.domain}\n`);
     console.log('Devices pick the new version up on their next app update check / login.');
@@ -668,7 +692,7 @@ build & device   (device commands need a debuggable Maximo Mobile APK; --serial 
 
 release
   package <app>               release build -> dist/<app>/<version>-<time>/ (binary, source zips, release.json)
-  upload <app> --target T [--release dir] [--dry-run] [--yes]   send the packaged binary to Maximo
+  upload <app> --target T [--release dir] [--dry-run] [--yes] [--via device|local]   send the packaged binary to Maximo
   publish <app> --target T    package + upload
   image build [--tag T] [--save [file.tar]]   bake Mobile/Framework/CUSTOMIZED into a new image
 `,

@@ -31,13 +31,16 @@ function request(t, {appId, masId, version, description}) {
   return {method: 'PUT', url, headers: [`maxauth: ${maxauthOf(t)}`]};
 }
 
-export function uploadZip(t, meta, zipFile, {dryRun = false} = {}) {
+/** tunnel: {lp, port} from openTunnel (rest.mjs) when the upload goes through the device (--via device) */
+export function uploadZip(t, meta, zipFile, {dryRun = false, tunnel = null} = {}) {
   const req = request(t, meta);
   const mask = masker(secretsOf(t));
   info(`${req.method} ${mask(req.url)}`);
   info(`  file ${path.basename(zipFile)} (${(fs.statSync(zipFile).size / 1e6).toFixed(1)} MB)`);
   if (dryRun) return info('dry run: nothing sent');
-  const r = curlK(req, ['-sS', '--fail-with-body', '-T', zipFile, '-w', '\nHTTP %{http_code}\n'], tlsArgs(t));
+  const args = ['-sS', '--fail-with-body', '-T', zipFile, '-w', '\nHTTP %{http_code}\n'];
+  if (tunnel) args.push('--connect-to', `${t.domain}:${tunnel.port}:127.0.0.1:${tunnel.lp}`);
+  const r = curlK(req, args, tlsArgs(t));
   const out = mask(`${r.stdout || ''}${r.stderr || ''}`).trim();
   if (r.status !== 0) fail(`upload failed (curl exit ${r.status}):\n${out.slice(-2000)}`);
   console.log(out.slice(-2000));

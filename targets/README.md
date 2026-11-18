@@ -28,4 +28,5 @@ For `mdt rest` and `mdt manage`:
   whatever the agent policy. Use it for production and production-like environments.
 - `restVia`: `"local"` (default) sends from the PC with curl; `"device"` sends the same
   curl through the connected device (a TCP relay on the device plus `adb forward`), for
-  when only the device reaches the server (VPN). `--via` overrides it.
+  when only the device reaches the server (VPN). `--via` overrides it. `mdt mobile upload`
+  uses the same setting (API key or userName + password targets).

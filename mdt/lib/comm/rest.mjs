@@ -150,7 +150,7 @@ export function prepareRest(pos, opt) {
 }
 
 /** --via, else the target's restVia, else local */
-function viaOf(t, opt) {
+export function viaOf(t, opt) {
   const via = String(opt.via && opt.via !== true ? opt.via : t.restVia || 'local').toLowerCase();
   if (via !== 'device' && via !== 'local') fail(`--via device|local (got ${via})`);
   return via;
@@ -226,7 +226,7 @@ export async function sendRest(cfg, {t, req, via}, opt) {
 }
 
 /** the server's port: the target's, or the protocol's default */
-const serverPort = t => Number(t.port) || (String(t.protocol).toLowerCase() === 'http' ? 80 : 443);
+export const serverPort = t => Number(t.port) || (String(t.protocol).toLowerCase() === 'http' ? 80 : 443);
 
 function dryRun(t, req, via, mask) {
   const sentAs = req.httpMethod !== req.method ? ` (sent as ${req.httpMethod})` : '';
@@ -331,7 +331,7 @@ const relayCmd = (dp, host, port, lifetime = RELAY_LIFETIME_S) => `timeout ${lif
 const relayPattern = dp => `nc -L -s 127.0.0.1 -p ${String(dp).slice(0, -1)}[${String(dp).slice(-1)}] `;
 
 /** relay on the device + adb forward: {serial, dp, lp, close()}. Nothing on the device changes but these two. */
-async function openTunnel(dev, host, port, lifetime = RELAY_LIFETIME_S) {
+export async function openTunnel(dev, host, port, lifetime = RELAY_LIFETIME_S) {
   const busy = listening(dev);
   let dp;
   do dp = 20000 + Math.floor(Math.random() * 10000);
