@@ -14,7 +14,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import * as proj from './lib/config/mobile.mjs';
-import * as manageScripts from './lib/config/manage-scripts.mjs';
+import * as manageAutoscript from './lib/config/manage-autoscript.mjs';
+import * as manageGroupuser from './lib/config/manage-groupuser.mjs';
+import * as manageMaxdomain from './lib/config/manage-maxdomain.mjs';
+import * as manageMaxgroup from './lib/config/manage-maxgroup.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
@@ -568,21 +571,27 @@ async function cmdRest(cfg, {pos, opt}) {
 
 // ================================================================ Maximo Manage configuration (Manage/)
 
-// one entry per Manage part (and one in MANAGE_PARTS, lib/policy.mjs, for its import key)
+// one entry per Manage part, named after its Maximo table (and one in MANAGE_PARTS, lib/policy.mjs,
+// for its import key). keepCase: NAMEs are not upper-cased (group names like mxeladmin).
 const MANAGE = {
-  scripts: {export: manageScripts.exportScripts, diff: manageScripts.diffScripts, import: manageScripts.importScripts}
+  autoscript: {export: manageAutoscript.exportScripts, diff: manageAutoscript.diffScripts, import: manageAutoscript.importScripts},
+  maxgroup: {export: manageMaxgroup.exportMaxgroup, diff: manageMaxgroup.diffMaxgroup, import: manageMaxgroup.importMaxgroup, keepCase: true},
+  groupuser: {export: manageGroupuser.exportGroupuser, diff: manageGroupuser.diffGroupuser, import: manageGroupuser.importGroupuser, keepCase: true},
+  maxdomain: {export: manageMaxdomain.exportMaxdomain, diff: manageMaxdomain.diffMaxdomain, import: manageMaxdomain.importMaxdomain}
 };
+const RENAMED_PARTS = {scripts: 'autoscript'};
 
 async function cmdManage(cfg, {pos, opt}) {
   const [verb, part, ...names] = pos;
   if (!verb || verb === 'help') return void process.stdout.write(HELP.manage);
   if (!['export', 'diff', 'import'].includes(verb)) fail(`unknown: mdt manage ${verb} (export | diff | import <part>)`);
   if (!part) fail(`usage: mdt manage ${verb} <part> [NAME...] [--target T]   parts: ${Object.keys(MANAGE).join(', ')}`);
+  if (RENAMED_PARTS[part]) fail(`renamed: use mdt manage ${verb} ${RENAMED_PARTS[part]} (Maximo's table names); its first run moves Manage/scripts + Manage/launchpoints to Manage/autoscript`);
   if (!MANAGE[part]) fail(`unknown Manage part "${part}" (parts: ${Object.keys(MANAGE).join(', ')})`);
   const s = restSession(cfg, opt);
   if (s.via === 'device') refuseIfBlocked('device-read'); // the requests go through the device (adb shell + forward)
   try {
-    await MANAGE[part][verb](s, names.map(n => String(n).toUpperCase()), opt);
+    await MANAGE[part][verb](s, names.map(n => (MANAGE[part].keepCase ? String(n) : String(n).toUpperCase())), opt);
   } finally {
     s.close();
   }
@@ -660,7 +669,8 @@ namespaces
             publish, ootb, upgrade, diff, app import, image build, env, backup, restore, reload
   device    the connected Android device: status, adb, ui, tap, type, key, scroll, wait, state,
             eval, console, screenshot, logcat
-  manage    Maximo Manage configuration (Manage/): export | diff | import <part>   parts: scripts
+  manage    Maximo Manage configuration (Manage/): export | diff | import <part>
+            parts: autoscript, maxgroup, groupuser, maxdomain
   rest      Maximo REST with a target's API key: mdt rest GET|POST|PATCH|DELETE <path>
 
 general
@@ -672,7 +682,9 @@ general
 project layout
   Mobile/Framework/OOTB  Mobile/Framework/CUSTOMIZED      IBM framework / yours (builds use CUSTOMIZED)
   Mobile/Apps/OOTB/<APP>  Mobile/Apps/CUSTOMIZED/<APP>    IBM app / yours
-  Manage/scripts/<NAME>.py|js  Manage/launchpoints/<NAME>.yaml   automation scripts / their settings and launch points
+  Manage/autoscript/<NAME>.py|js + <NAME>.yaml               automation scripts: source / fields and launch points
+  Manage/maxgroup/<GROUP>.yaml  Manage/groupuser/<GROUP>.yaml  security groups: rights and settings / members
+  Manage/maxdomain/<DOMAINID>.yaml                             domains: statuses, value lists, table domains
 `,
   mobile: `mdt mobile: Maximo Mobile apps and framework   (Mobile/Framework, Mobile/Apps)
 
@@ -714,14 +726,29 @@ drive & test the app   (target = the visible app; --app <id>|navigator)
 `,
   manage: `mdt manage: Maximo Manage configuration in Manage/, part by part   (targets/<name>.json, as mdt rest)
 
-scripts   automation scripts: Manage/scripts/<NAME>.py|js + Manage/launchpoints/<NAME>.yaml
-  export scripts [NAME...] [--target T]     Maximo -> files (all scripts without NAMEs) + drift baseline in .mdt/manage/<target>/
-  diff scripts [NAME...] [--target T]       Maximo vs the files (unified diff): changed, only here, only in Maximo,
-                                            and drift: changed in Maximo after the last export
-  import scripts [NAME...] [--target T] [--dry-run] [--yes] [--force]
-                                            files -> Maximo: PATCH what differs, POST new scripts; never deletes.
-                                            Stops for scripts changed in Maximo since the export (--force overrides).
-                                            Asks before sending (--yes for non-interactive callers); re-exports after.
+  export <part> [NAME|'PREFIX*'...] [--all] [--target T]   Maximo -> files + drift baseline in .mdt/manage/<target>/
+  diff <part> [NAME...] [--all] [--target T]     Maximo vs the files (unified diff): changed, only here, only in Maximo,
+                                                 and drift: changed in Maximo after the last export
+  import <part> [NAME...] [--target T] [--dry-run] [--yes] [--force] [--no-prune]
+                                                 files -> Maximo, so that Maximo holds what the files say: adds and
+                                                 changes, and removes rows only in Maximo (--no-prune keeps them).
+                                                 Records themselves are never deleted. Stops for records changed in
+                                                 Maximo since the export (--force overrides). --dry-run shows the
+                                                 requests; asks before sending (--yes); re-exports after.
+
+parts (named after Maximo's tables)
+  autoscript  automation scripts: Manage/autoscript/<NAME>.py|js + <NAME>.yaml (fields, autoscriptvars,
+              scriptlaunchpoint with launchpointvars). Without NAMEs: every script. Was "scripts": its first
+              run moves Manage/scripts + Manage/launchpoints here (git mv).
+  maxgroup    security groups: Manage/maxgroup/<GROUP>.yaml (settings, applicationauth app: [options],
+              siteauth, locauth, securityrestrict, limittolerance, ...). Without NAMEs: every group. Import sends
+              the fields and rights (MXAPIGROUP sigoption.authorized); conditional rights and the other tables
+              are compared and reported, MXAPIGROUP can't write them.
+  groupuser   members of security groups: Manage/groupuser/<GROUP>.yaml (userids). Without NAMEs: every group.
+              The API key's user needs Authorize Group Reassignment (GRPREASSIGNAUTH) for the groups it changes.
+  maxdomain   domains: Manage/maxdomain/<DOMAINID>.yaml (synonymdomain, alndomain, numericdomain,
+              numrangedomain, maxtabledomain/crossoverdomain, maxdomvalcond). Without NAMEs: the domains that
+              have a file here; --all: every domain.
 
   --via device|local [--serial S]: as for mdt rest. Policy: rest (reading Maximo), manage (writing Manage/),
   manage-import or manage-import-<part>, and rest (writing to Maximo: both must allow it).

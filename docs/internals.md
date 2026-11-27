@@ -15,7 +15,9 @@ mdt/lib/comm/          communicators, they move data and know nothing about its 
                        adb.mjs, device.mjs (push, reload, backup), drive.mjs (ui, tap, ...),
                        rest.mjs (Maximo REST, local or via the device), target.mjs, upload.mjs
 mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
-                       upgrade, image), manage-scripts.mjs, yaml.mjs
+                       upgrade, image), manage-autoscript.mjs, manage-common.mjs (the record
+                       engine), manage-maxgroup.mjs, manage-groupuser.mjs, manage-maxdomain.mjs,
+                       yaml.mjs
 mdt/agent/             policy-hook.mjs (Claude Code PreToolUse hook), claude-settings.json
 mdt/container/         scripts that run inside the graphite-configuration container
 ```
@@ -224,28 +226,37 @@ interoperate with IBM's ES5 classes).
   `window` access throws there, and the failure surfaces as
   `No Transformer for maximo-datasource` (the transformer's import chain fails).
 
-## Manage scripts (MXAPIAUTOSCRIPT)
+## Manage: autoscript (MXAPIAUTOSCRIPT)
 
 - Export: `GET os/mxapiautoscript?oslc.select=*&oslc.pageSize=500&oslc.orderBy=+autoscript`
   (pages followed through `responseInfo.nextPage`; with NAMEs `oslc.where=autoscript in [...]`).
   `oslc.select=*` returns everything in one go: the script, `autoscriptvars` and
   `scriptlaunchpoint` with their `launchpointvars`. 218 scripts are about 1.7 MB.
-- Files: `Manage/scripts/<NAME>.<ext>` (`python`/`jython` = py, `javascript`/`nashorn` = js,
+- Files: `Manage/autoscript/<NAME>.<ext>` (`python`/`jython` = py, `javascript`/`nashorn` = js,
   else txt) is `source` with CRLF turned into LF and a final newline; Maximo keeps CRLF in
   about a third of the sources, so this normalization is applied on both sides of every
-  comparison. `Manage/launchpoints/<NAME>.yaml` holds every other non-empty field in a fixed
-  key order, `variables` and `launchpoints` sorted by name, `*_description` as a comment
-  after its value. Left out: `href`, `localref`, `_rowstamp`, `*_collectionref`, numeric
-  `*id`, `statusdate`, `binaryscriptsource`.
+  comparison. `Manage/autoscript/<NAME>.yaml` holds every other non-empty field in a fixed
+  key order, `autoscriptvars` and `scriptlaunchpoint` (with `launchpointvars`) sorted by
+  name, `*_description` as a comment after its value. Left out: `href`, `localref`,
+  `_rowstamp`, `*_collectionref`, numeric `*id`, `statusdate`, `binaryscriptsource`.
+- The part was called `scripts` until 2026-11, with `Manage/scripts/` + `Manage/launchpoints/`
+  and the YAML keys `variables`/`launchpoints`. Every `autoscript` command first runs
+  `migrate()`: it converts all old YAML files (keys and header; nothing moves if one of them
+  fails), moves the files with `git mv -k` (a plain rename for untracked ones), removes the
+  emptied folders, and moves the drift baselines of all targets (`scripts.json` to
+  `autoscript.json`, `base/scripts` + `base/launchpoints` to `base/autoscript`). It lists
+  lines in `Manage/README.md` and `Manage/CHANGES.md` that still name the old folders.
+  `mdt manage ... scripts` fails with "renamed"; the policy key `manage-import-scripts` is
+  read as `manage-import-autoscript`.
 - YAML: `lib/config/yaml.mjs` writes and reads the subset used (mappings, lists, scalars,
   quoted strings, `|` block literals for multi-line conditions). Strings that look like
   numbers, booleans, null or dates are quoted (`version: '1.0'`, `eventtype: '4'`), so the
   types survive. Hand-written variants (lists at the key's indent, comments) parse too;
   flow collections, anchors and folded `>` scalars are refused.
-- Drift baseline: `.mdt/manage/<target>/scripts.json` holds per script the `_rowstamp` and
+- Drift baseline: `.mdt/manage/<target>/autoscript.json` holds per script the `_rowstamp` and
   `changedate` of the script, the rowstamps of its launch points and of its variables
   (`<launch point>/<var>` for launch point variables), and sha256 of the exported files;
-  `base/` keeps the exported files. A script whose stamps differ was changed in Maximo
+  `base/autoscript/` keeps the exported files. A script whose stamps differ was changed in Maximo
   after the export.
 - Import compares the parsed local YAML with the server record rendered the same way and
   sends only the differences: `PATCH os/mxapiautoscript/<id>` (`x-method-override: PATCH`,
@@ -266,8 +277,92 @@ interoperate with IBM's ES5 classes).
   creates one named after the launch point. On existing launch points `actionname` is
   ignored. `add`, `update`, `delete`, `eventtype`, `evcontext`, `attributeevent` are also
   non-persistent (the UI's helper fields); `objectevent` is what is stored.
-- Import never deletes scripts, variables or launch points: it lists what exists only in
-  Maximo.
+- Import makes the script match its files: variables, launch points and launch point
+  variables that exist only in Maximo go as `{varname|launchpointname, "_action": "Delete"}`
+  in the same PATCH. `--no-prune` keeps them and lists them. Scripts themselves are never
+  deleted. `--dry-run` prints the request body.
+
+## Manage: the record engine, maxgroup, groupuser, maxdomain
+
+- `lib/config/manage-common.mjs`, `recordPart(spec)`: export, diff and import for parts that
+  keep one YAML file per record. A part gives its object structure, key field, a cheap id
+  list, how to fetch records (chunks of 40 ids, `oslc.where=<key> in [...]`), how a record
+  becomes the YAML document, and the requests an import sends. NAMEs match
+  case-insensitively and may be `*`/`?` patterns. Group names keep their case
+  (`mxeladmin`).
+- Drift baseline: content based. `.mdt/manage/<target>/<part>.json` holds sha256 of each
+  exported file, `base/<part>/` the files. A record whose rendering differs from that was
+  changed in Maximo after the export.
+- Child rows are matched by their keys (table below). New rows go with all their fields,
+  changed rows with their keys and the changed fields, rows only in Maximo as
+  `{<keys>, "_action": "Delete"}` (unless `--no-prune`). A field removed from the file is sent
+  as an empty string when it was a string. Records are never deleted.
+- `--dry-run` prints every request (`would send: PATCH <path> <json>`). After sending, the
+  part re-exports what it sent, so the files show what Maximo made of it.
+
+| rows | key |
+|---|---|
+| synonymdomain | maxvalue, value, orgid, siteid |
+| alndomain, numericdomain | value, orgid, siteid |
+| numrangedomain | rangesegment, orgid, siteid |
+| maxtabledomain | orgid, siteid |
+| crossoverdomain (in maxtabledomain) | sourcefield, destfield |
+| maxdomvalcond | valueid, objectname, conditionnum (objectname may be empty) |
+| applicationauth | app, optionname |
+| groupuser | userid |
+
+### maxgroup (MXAPIGROUP)
+
+- `oslc.select=*` on MXAPIGROUP returns every application with every option and an
+  `authorized` flag: 497 apps and 8,545 options per group on Bela, 5 to 9 MB. A right with a
+  condition shows up there as a plain `authorized: true`, and a right on an option that
+  SIGOPTION no longer lists doesn't show up at all (7 of them in MXELEAMDN). Export reads the
+  granted rows instead, through the MAXGROUP relationships in the same endpoint:
+  `rel.applicationauth{app,optionname,conditionnum}`, `rel.siteauth{*}`, `rel.locauth{*}`,
+  `rel.glauth{*}`, `rel.laborauth{*}`, `rel.repfacauth{*}`, `rel.collectionauth{*}`,
+  `rel.securityrestrict{*}`, `rel.limittolerance{*}`. Bela's 80 groups take about 6 s and 3.3 MB.
+- `applicationauth` is grouped by app (`WOTRACK: [READ, SAVE]`), an option with a condition
+  is `{optionname, conditionnum}`. As rows, Bela's 34,493 rights would take three lines each.
+- Group fields: the MAXGROUP settings without ids, create/change stamps (the MAS user sync
+  changes them) and SCIM/MAS ids (`sctemplateid`, `groupprofileid`, `groupexternalid`,
+  `masissuer`). Not kept: GROUPUSER (part groupuser), GRPREASSIGNAUTH, CTRLGROUP,
+  DASHBOARDAUTH.
+- Import: one `PATCH os/mxapigroup/<id>` with the changed fields and
+  `maxapps: [{app, sigoption: [{app, optionname, authorized: true|false}]}]`. A new group is a
+  POST of its fields, then that PATCH on the returned location. MXAPIGROUP holds MAXGROUP,
+  MAXAPPS/SIGOPTION, GROUPUSER, MAXUSER and DASHBOARDAUTH only, so conditional rights and the
+  other tables are compared and reported, not sent. OOTB object structures that hold them:
+  MASAPIGROUP (SITEAUTH, SECURITYRESTRICT), MXAPIDATARESTRICTION (SECURITYRESTRICT),
+  MXAPICOLLECTAUTH (COLLECTIONAUTH). None holds LOCAUTH or LIMITTOLERANCE. DMMAXGROUP
+  (Migration Manager) has most of them, but REST refuses it (BMXAA1283E, usewith MIGRATIONMGR).
+
+### groupuser (GROUPUSER through MXAPIGROUP)
+
+- One file per group: `groupname` and `groupuser`, a sorted list of userids. Export reads
+  `rel.groupuser{userid}`.
+- Import: `PATCH os/mxapigroup/<id>` with `{"groupuser": [{"userid": "X"}, {"userid": "Y",
+  "_action": "Delete"}]}`. Tested on Bela on 2026-11-27 with the LDAP group MXELEAMVODIZV
+  (`masissuer: default-ldap`): add and remove both returned 204, and MAXGROUP's changedate
+  stayed. An issuer doesn't block member writes. A directory sync may change the members
+  again later.
+- Maximo lets a user change a group's members only with a GRPREASSIGNAUTH row for that user
+  and group (Users > Authorize Group Reassignment). Without it the PATCH fails with
+  BMXAA0028E, even for a MAXADMIN member. Import reads `whoami` (`loginUserName`) and
+  `rel.grpreassignauth{userid}` of the groups first, and doesn't send for groups the API key's
+  user may not change. Users to add are checked through `os/masapiuser` (`userid in [...]`);
+  unknown ones are listed and left out.
+
+### maxdomain (MXAPIDOMAIN)
+
+- `oslc.select=*` returns the domain with synonymdomain, alndomain, numericdomain,
+  numrangedomain, maxtabledomain (with crossoverdomain) and maxdomvalcond. Bela has 2,256
+  domains (1,673 ALN, 377 synonym, 138 table, 35 numeric, 30 crossover, 3 range).
+- Without NAMEs, export and diff work on the domains that have a file; NAMEs, patterns and
+  `--all` add more.
+- `valueid` is left out of synonym, ALN and numeric rows (Maximo derives it as
+  `<DOMAINID>|<value>`) and kept in maxdomvalcond, where it is the key.
+- A new domain is one POST with its rows. A domain's type can't change.
+- Descriptions come in the API key user's language (Slovenian on Bela).
 
 ## Gotchas
 

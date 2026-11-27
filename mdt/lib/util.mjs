@@ -15,7 +15,7 @@ export const ROOT = path.resolve(TOOL_DIR, '..');
 //   Mobile/Framework/ootb.json              which image Mobile/Framework/OOTB came from
 //   Mobile/Apps/OOTB/<APP>/                 IBM app sources as shipped (MAF Configuration download)
 //   Mobile/Apps/CUSTOMIZED/<APP>/           your apps (what builds use)
-//   Manage/                                 Maximo Manage configuration (scripts, app exports, CHANGES.md)
+//   Manage/                                 Maximo Manage configuration (autoscript, maxgroup, groupuser, maxdomain, app exports, CHANGES.md)
 //   images/ out/ dist/ .mdt/ mdt.json targets/*.json   local only (git-ignored)
 export const P = {
   cfg: path.join(ROOT, 'mdt.json'),

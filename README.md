@@ -10,9 +10,10 @@ part by part. Two parts so far:
   customizations by hand. Builds run inside IBM's own `mas/graphite-configuration` image,
   so the toolchain is exactly what MAS uses. You can test on a device over adb and ship to
   Maximo.
-- **Manage**: Maximo Manage configuration as files: automation scripts with their launch
-  points (`mdt manage export|diff|import scripts`), Application Designer exports and a
-  change log for what has no export.
+- **Manage**: Maximo Manage configuration as files, part by part and named after Maximo's
+  tables (`mdt manage export|diff|import <part>`): automation scripts (`autoscript`),
+  security groups (`maxgroup`) and their members (`groupuser`), domains (`maxdomain`).
+  Also Application Designer exports, and a change log for what has no export.
 
 ```
 mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace> <command>    Git Bash / macOS / Linux
@@ -22,7 +23,7 @@ mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace>
 |---|---|
 | `mdt mobile` | `build`, `push`, `deploy`, `package`, `upload`, `publish`, `ootb`, `upgrade`, `diff`, `app import`, `image build`, `env`, `backup`, `restore`, `reload` |
 | `mdt device` | `status`, `adb`, `ui`, `tap`, `type`, `key`, `scroll`, `wait`, `state`, `eval`, `console`, `screenshot`, `logcat` |
-| `mdt manage` | `export`, `diff`, `import` + a part (`scripts`) |
+| `mdt manage` | `export`, `diff`, `import` + a part (`autoscript`, `maxgroup`, `groupuser`, `maxdomain`) |
 | `mdt rest` | `GET\|POST\|PATCH\|DELETE <path>`: Maximo REST with a target's API key |
 | general | `init`, `doctor`, `status`, `policy`, `help` |
 
@@ -40,7 +41,7 @@ Mobile/
   Apps/
     OOTB/TECHMOBILE/   IBM app sources as shipped (MAF Configuration download)        (mdt mobile ootb app)
     CUSTOMIZED/TECHMOBILE/   your app; builds, pushes and publishes use it            (you)
-Manage/                Maximo Manage configuration: scripts/ + launchpoints/ (mdt manage), apps/, system/, CHANGES.md
+Manage/                Maximo Manage configuration: autoscript/ maxgroup/ groupuser/ maxdomain/ (mdt manage), apps/, system/, CHANGES.md
 images/                IBM image tars (local only, 3.5 GB each)
 patches/               mdt mobile diff output: what you changed vs OOTB, per tree (review)
 targets/               Maximo environments (local only: credentials)
@@ -81,8 +82,9 @@ forwards. Use one adb for everything: start scrcpy with `ADB=<mdt's adb.exe>`, o
      with it.
    - mdt warns if a download isn't really pristine (`*.delta.xml` files, or `src/`
      differs from `ibm-config/src/`).
-4. **Manage.** With a target in `targets/<name>.json`: `mdt manage export scripts --target <name>`
-   writes every automation script into `Manage/`.
+4. **Manage.** With a target in `targets/<name>.json`: `mdt manage export autoscript --target <name>`
+   writes every automation script into `Manage/autoscript/`. `export maxgroup`, `export groupuser`
+   and `export maxdomain WOSTATUS 'PREFIX*'` (or `--all`) write the security groups, members and domains.
 5. **Commit the starting point.** Run `git add -A && git commit -m "Baseline"`, then
    `git tag ootb-<version>`.
 
@@ -149,26 +151,42 @@ mdt device screenshot                  # PNG (screen must be on)
 Debugging by hand: open `chrome://inspect` in Chrome on the PC and inspect *Navigator*.
 The app runs in the `navigator_Iframe` frame.
 
-## Manage: automation scripts
+## Manage: scripts, security groups, domains
+
+The parts are named after Maximo's tables. Each has `export`, `diff` and `import`:
+
+| part | files | without NAMEs |
+|---|---|---|
+| `autoscript` | `Manage/autoscript/<NAME>.py\|js` (the source) + `<NAME>.yaml` (fields, `autoscriptvars`, `scriptlaunchpoint` with `launchpointvars`) | every script |
+| `maxgroup` | `Manage/maxgroup/<GROUP>.yaml`: settings, `applicationauth` (app: [options]), `siteauth`, `locauth`, `securityrestrict`, `limittolerance`, ... | every group |
+| `groupuser` | `Manage/groupuser/<GROUP>.yaml`: the group's userids | every group |
+| `maxdomain` | `Manage/maxdomain/<DOMAINID>.yaml`: settings, `synonymdomain`, `alndomain`, `numericdomain`, `numrangedomain`, `maxtabledomain`, `maxdomvalcond` | the domains that have a file (`--all`: every domain) |
 
 ```sh
-mdt manage export scripts --target uat          # every script -> Manage/scripts/<NAME>.py|js + Manage/launchpoints/<NAME>.yaml
-mdt manage diff scripts --target uat            # Maximo vs the files: unified diff, and what changed in Maximo since the export
-mdt manage import scripts MYSCRIPT --target uat --dry-run   # what an import would send
-mdt manage import scripts MYSCRIPT --target uat # PATCH what differs (POST if new), then re-export it
+mdt manage export autoscript --target uat             # every script
+mdt manage export maxdomain WOSTATUS 'MXEL*' --target uat   # NAMEs and patterns
+mdt manage diff maxgroup --target uat                 # Maximo vs the files, and what changed in Maximo since the export
+mdt manage import maxgroup MXEL_MOBILE --target uat --dry-run   # the exact requests an import would send
+mdt manage import maxgroup MXEL_MOBILE --target uat   # send them, then re-export
 ```
 
-- `Manage/scripts/<NAME>.<ext>` is the source exactly as in Maximo (LF line ends, a final
-  newline). `Manage/launchpoints/<NAME>.yaml` holds the script's settings, its variables and
-  its launch points with their variables, in a fixed key order; a comment after a value is
-  Maximo's description of it. Hand-edit either and import.
+- Keys and field names are Maximo's. A comment after a value is Maximo's description of
+  it, in the API key user's language. Hand-edit a file and import it.
+- Import makes Maximo match the file. It adds and changes what differs, and removes rows
+  that exist only in Maximo: rights, members, domain values, script variables and launch
+  points. `--no-prune` keeps those rows and lists them. Records (scripts, groups, domains)
+  are never deleted. Import asks before sending (`--yes` for non-interactive callers).
+  A target with `"readOnly": true` refuses imports.
 - Export also writes a drift baseline to `.mdt/manage/<target>/` (local only). `diff`
-  reports scripts changed in Maximo after the last export, and `import` stops for them
+  reports records changed in Maximo after the last export, and `import` stops for them
   and shows both sides; `--force` overrides.
-- Import never deletes scripts, variables or launch points; it lists what exists in
-  Maximo only. It asks before sending (`--yes` for non-interactive callers). A target with
-  `"readOnly": true` refuses imports.
-- Without NAMEs, export and diff cover all scripts and import every local one.
+- `maxgroup` import sends the group's fields and its rights (MXAPIGROUP). It compares
+  conditional rights, sites, storerooms, data restrictions and limits too, but MXAPIGROUP
+  can't write them, so it reports them for Security Groups.
+- `groupuser` import needs the API key's user to have Authorize Group Reassignment
+  (GRPREASSIGNAUTH) for each group it changes. The dry run lists the groups it may not change.
+- `autoscript` was called `scripts`. Its first run moves `Manage/scripts/` and
+  `Manage/launchpoints/` to `Manage/autoscript/` with `git mv`.
 
 ## Maximo data over REST
 
@@ -215,7 +233,7 @@ environment; configuration parts are folders in git.
 | `mobile-publish` | never / **ask** | `mdt mobile upload`/`publish`, image pushes (was `uploads`) |
 | `manage` | read-only / ask / **auto** | edits under `Manage/`, `mdt manage export` |
 | `manage-import` | never / **ask** / auto | writing any Manage part to a server |
-| `manage-import-<part>` | never / ask / auto, unset | overrides `manage-import` for one part (`manage-import-scripts`) |
+| `manage-import-<part>` | never / ask / auto, unset | overrides `manage-import` for one part (`manage-import-autoscript`, `-maxgroup`, `-groupuser`, `-maxdomain`; `manage-import-scripts` is read as `manage-import-autoscript`) |
 
 Writing to a server needs both keys: `mdt manage import` follows `manage-import[-<part>]`
 **and** `rest` (`ask` or `auto`), and the stricter one decides. Exporting and diffing need

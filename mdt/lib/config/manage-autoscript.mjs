@@ -1,29 +1,38 @@
-// Manage part "scripts": Maximo automation scripts (object structure MXAPIAUTOSCRIPT) as files
+// Manage part "autoscript": Maximo automation scripts (AUTOSCRIPT, object structure MXAPIAUTOSCRIPT)
 //
-//   Manage/scripts/<NAME>.<py|js|txt>   the source exactly as in Maximo (CRLF -> LF, trailing newline)
-//   Manage/launchpoints/<NAME>.yaml     script settings, variables, launch points with their variables
+//   Manage/autoscript/<NAME>.<py|js|txt>   the source exactly as in Maximo (CRLF -> LF, trailing newline)
+//   Manage/autoscript/<NAME>.yaml          the script's fields, autoscriptvars, scriptlaunchpoint
+//                                          with their launchpointvars
 //
-// export: Maximo -> files, and a drift baseline in .mdt/manage/<target>/ (scripts.json +
-//         copies of what was exported, base/)
+// export: Maximo -> files, and a drift baseline in .mdt/manage/<target>/ (autoscript.json +
+//         copies of what was exported, base/autoscript/)
 // diff:   Maximo rendered through the same writer vs the local files (unified diff), and
 //         drift: changed in Maximo after the last export
-// import: local files -> Maximo, only what differs (PATCH, MERGE by name) or POST for new
-//         scripts. Never deletes. Stops for scripts changed in Maximo since the last
-//         export (--force overrides). Re-exports what it imported.
+// import: local files -> Maximo, so that Maximo holds what the files say: PATCH (MERGE by
+//         name) with what differs, variables and launch points only in Maximo as
+//         {name, _action: Delete} unless --no-prune; POST for new scripts. Scripts themselves
+//         are never deleted. Stops for scripts changed in Maximo since the last export
+//         (--force overrides). Re-exports what it imported.
+//
+// Before 2026-11 this part was called "scripts", with Manage/scripts/ and Manage/launchpoints/
+// and the YAML keys variables/launchpoints: migrate() moves such a project over (git mv).
 //
 // REST goes through a restSession (comm/rest.mjs): the target's API key, local or via device.
 import fs from 'node:fs';
 import path from 'node:path';
 import {P, c, confirm, fail, git, info, ok, rel, sha256, warn} from '../util.mjs';
+import {by, lf, pathOf, sorted, udiff, writeIfChanged} from './manage-common.mjs';
 import {COMMENTS, emit, equal, parse} from './yaml.mjs';
 
 const OS = 'os/mxapiautoscript';
 const PAGE = 500;
 const FETCH_BY_NAME_MAX = 40; // more names than this: fetch everything and pick
 
-export const DIR = {scripts: path.join(P.manage, 'scripts'), launchpoints: path.join(P.manage, 'launchpoints')};
+export const DIR = path.join(P.manage, 'autoscript');
+const OLD = {scripts: path.join(P.manage, 'scripts'), launchpoints: path.join(P.manage, 'launchpoints')};
 
 const EXT = {python: 'py', jython: 'py', javascript: 'js', nashorn: 'js'};
+const EXTS = ['py', 'js', 'txt'];
 export const extOf = lang => EXT[String(lang || '').toLowerCase()] || 'txt';
 
 // REST plumbing and fields that are no settings (source has its own file)
@@ -38,19 +47,17 @@ const ORDER = {
   lpvariable: ['varname', 'varbindingvalue', 'overridden']
 };
 
+// the lists in a script's YAML, as Maximo names them
+const LISTS = new Set(['autoscriptvars', 'scriptlaunchpoint', 'launchpointvars']);
+
 // set by Maximo: shown in the YAML, never sent
 const READ_ONLY = new Set(['autoscript', 'createdby', 'createddate', 'changeby', 'changedate', 'userdefined', 'createdbyemail', 'createdbyphone', 'owneremail', 'ownerphone']);
 
-const lf = s => String(s).replace(/\r\n?/g, '\n');
 /** a script source as stored here: LF, ending with a newline (an empty source stays empty) */
 export const normSource = s => {
   const t = lf(s ?? '');
   return t && !t.endsWith('\n') ? `${t}\n` : t;
 };
-
-/** an href as a path for the target: Maximo may answer with another host name (e.g. the -ui route) than the target's */
-const pathOf = href => String(href).replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '');
-const by = key => (a, b) => (String(a[key]) < String(b[key]) ? -1 : String(a[key]) > String(b[key]) ? 1 : 0);
 
 // ---------------------------------------------------------------- record -> files
 
@@ -72,19 +79,19 @@ function fields(rec, order) {
 /** the YAML document of one MXAPIAUTOSCRIPT record (lean JSON) */
 export function toDoc(rec) {
   const doc = fields(rec, ORDER.script);
-  doc.variables = [...(rec.autoscriptvars || [])].sort(by('varname')).map(v => fields(v, ORDER.variable));
-  doc.launchpoints = [...(rec.scriptlaunchpoint || [])].sort(by('launchpointname')).map(lp => {
+  doc.autoscriptvars = [...(rec.autoscriptvars || [])].sort(by('varname')).map(v => fields(v, ORDER.variable));
+  doc.scriptlaunchpoint = [...(rec.scriptlaunchpoint || [])].sort(by('launchpointname')).map(lp => {
     const d = fields(lp, ORDER.launchpoint);
     const vars = [...(lp.launchpointvars || [])].sort(by('varname')).map(v => fields(v, ORDER.lpvariable));
-    if (vars.length) d.variables = vars;
+    if (vars.length) d.launchpointvars = vars;
     return d;
   });
   return doc;
 }
 
 const header = (name, ext) =>
-  `# Automation script ${name} as in Maximo (MXAPIAUTOSCRIPT): settings, variables, launch points.\n` +
-  `# Source: ../scripts/${name}.${ext}. Written by mdt manage export scripts; a comment after a value is Maximo's description of it.\n`;
+  `# Automation script ${name} as in Maximo (AUTOSCRIPT, MXAPIAUTOSCRIPT): fields, autoscriptvars, scriptlaunchpoint.\n` +
+  `# Source: ${name}.${ext}. Written by mdt manage export autoscript; a comment after a value is Maximo's description of it.\n`;
 
 /** {name, ext, source, yaml} of one record, as export writes them */
 export function render(rec) {
@@ -96,15 +103,19 @@ export function render(rec) {
 // ---------------------------------------------------------------- local files
 
 const fileOf = {
-  yaml: name => path.join(DIR.launchpoints, `${name}.yaml`),
-  source: (name, ext) => path.join(DIR.scripts, `${name}.${ext}`)
+  yaml: name => path.join(DIR, `${name}.yaml`),
+  source: (name, ext) => path.join(DIR, `${name}.${ext}`)
 };
 
-/** names of the local scripts: launchpoints/*.yaml, plus scripts/* without one */
+/** names of the local scripts: autoscript/*.yaml, plus sources without one */
 export function localNames() {
   const names = new Set();
-  if (fs.existsSync(DIR.launchpoints)) for (const f of fs.readdirSync(DIR.launchpoints)) if (f.endsWith('.yaml')) names.add(f.slice(0, -5));
-  if (fs.existsSync(DIR.scripts)) for (const f of fs.readdirSync(DIR.scripts)) if (/\.(py|js|txt)$/.test(f)) names.add(f.replace(/\.(py|js|txt)$/, ''));
+  if (fs.existsSync(DIR)) {
+    for (const f of fs.readdirSync(DIR)) {
+      const m = f.match(/^(.+)\.(yaml|py|js|txt)$/);
+      if (m) names.add(m[1]);
+    }
+  }
   return [...names].sort();
 }
 
@@ -121,13 +132,112 @@ export function readLocal(name) {
   }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) fail(`${rel(yf)}: not a YAML mapping`);
   if (doc.autoscript !== undefined && String(doc.autoscript) !== name) fail(`${rel(yf)}: autoscript is ${doc.autoscript}, the file name says ${name}`);
-  for (const k of ['variables', 'launchpoints']) {
+  if (doc.variables !== undefined || doc.launchpoints !== undefined) fail(`${rel(yf)}: variables/launchpoints are now called autoscriptvars/scriptlaunchpoint`);
+  for (const k of ['autoscriptvars', 'scriptlaunchpoint']) {
     if (doc[k] === undefined || doc[k] === null) doc[k] = [];
     if (!Array.isArray(doc[k])) fail(`${rel(yf)}: ${k} must be a list`);
+  }
+  for (const lp of doc.scriptlaunchpoint) {
+    if (lp?.variables !== undefined) fail(`${rel(yf)}: launch point ${lp.launchpointname}: variables is now called launchpointvars`);
+    if (lp?.launchpointvars !== undefined && lp.launchpointvars !== null && !Array.isArray(lp.launchpointvars)) fail(`${rel(yf)}: launchpointvars must be a list`);
   }
   const ext = extOf(doc.scriptlanguage);
   const sf = fileOf.source(name, ext);
   return {name, ext, yaml, doc, source: fs.existsSync(sf) ? fs.readFileSync(sf, 'utf8') : null, yamlFile: yf, sourceFile: sf};
+}
+
+// ---------------------------------------------------------------- migration from "scripts"
+
+/** an old launchpoints/<NAME>.yaml text with the new key names and header; throws if it can't be converted */
+function convertOldYaml(text, name) {
+  const body = lf(text)
+    .replace(/^(#[^\n]*\n)+/, '')
+    .replace(/^variables:/m, 'autoscriptvars:')
+    .replace(/^launchpoints:/m, 'scriptlaunchpoint:')
+    .replace(/^(\s+)variables:/gm, '$1launchpointvars:');
+  const doc = parse(body, name);
+  if (!doc || typeof doc !== 'object' || doc.variables !== undefined || doc.launchpoints !== undefined) throw new Error(`${name}: not converted`);
+  for (const lp of doc.scriptlaunchpoint || []) if (lp?.variables !== undefined) throw new Error(`${name}: launch point variables not converted`);
+  return header(name, extOf(doc.scriptlanguage)) + body;
+}
+
+const filesIn = (dir, re) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => re.test(f)) : []);
+
+/** move files into a directory: git mv for tracked ones, a plain rename for the rest */
+function moveInto(files, dir) {
+  fs.mkdirSync(dir, {recursive: true});
+  for (let i = 0; i < files.length; i += 100) git(['mv', '-k', ...files.slice(i, i + 100).map(rel), rel(dir)], {allowFail: true});
+  for (const f of files) if (fs.existsSync(f)) fs.renameSync(f, path.join(dir, path.basename(f)));
+}
+
+/** remove a directory that holds nothing but .gitkeep */
+function dropIfEmpty(dir) {
+  if (!fs.existsSync(dir)) return;
+  if (fs.readdirSync(dir).some(f => f !== '.gitkeep')) return;
+  if (fs.existsSync(path.join(dir, '.gitkeep'))) git(['rm', '-q', '-f', '--ignore-unmatch', rel(path.join(dir, '.gitkeep'))], {allowFail: true});
+  fs.rmSync(dir, {recursive: true, force: true});
+}
+
+/** Manage/scripts + Manage/launchpoints (part "scripts") -> Manage/autoscript; local files only */
+export function migrate() {
+  const sources = filesIn(OLD.scripts, /\.(py|js|txt)$/).map(f => path.join(OLD.scripts, f));
+  const yamls = filesIn(OLD.launchpoints, /\.yaml$/).map(f => path.join(OLD.launchpoints, f));
+  // launchpoints/*.txt: the format before YAML, replaced by the .yaml of the same script
+  for (const f of filesIn(OLD.launchpoints, /\.txt$/)) {
+    if (fs.existsSync(path.join(OLD.launchpoints, f.replace(/\.txt$/, '.yaml')))) fs.rmSync(path.join(OLD.launchpoints, f));
+    else warn(`${rel(path.join(OLD.launchpoints, f))}: the format before YAML, not moved: mdt manage export autoscript writes its YAML`);
+  }
+  if (!sources.length && !yamls.length) {
+    dropIfEmpty(OLD.scripts);
+    dropIfEmpty(OLD.launchpoints);
+    return 0;
+  }
+  const clash = [...sources, ...yamls].map(f => path.join(DIR, path.basename(f))).filter(f => fs.existsSync(f));
+  if (clash.length) fail(`Manage/scripts or Manage/launchpoints and ${rel(DIR)} both have: ${clash.map(f => path.basename(f)).join(', ')}. Keep one of each by hand.`);
+  // convert everything first: nothing moves if one file can't be converted
+  const converted = yamls.map(f => {
+    const name = path.basename(f, '.yaml');
+    try {
+      return {name, text: convertOldYaml(fs.readFileSync(f, 'utf8'), name)};
+    } catch (e) {
+      return fail(`${rel(f)}: can't rename its keys to autoscriptvars/scriptlaunchpoint/launchpointvars (${e.message}): fix it by hand`);
+    }
+  });
+  moveInto([...sources, ...yamls], DIR);
+  for (const {name, text} of converted) fs.writeFileSync(fileOf.yaml(name), text);
+  dropIfEmpty(OLD.scripts);
+  dropIfEmpty(OLD.launchpoints);
+  // drift baselines of every target: scripts.json -> autoscript.json, base/scripts + base/launchpoints -> base/autoscript
+  const stateDir = path.join(P.state, 'manage');
+  for (const t of fs.existsSync(stateDir) ? fs.readdirSync(stateDir) : []) {
+    const d = path.join(stateDir, t);
+    if (fs.existsSync(path.join(d, 'scripts.json')) && !fs.existsSync(path.join(d, 'autoscript.json'))) fs.renameSync(path.join(d, 'scripts.json'), path.join(d, 'autoscript.json'));
+    const nb = path.join(d, 'base', 'autoscript');
+    for (const f of filesIn(path.join(d, 'base', 'scripts'), /\.(py|js|txt)$/)) {
+      fs.mkdirSync(nb, {recursive: true});
+      fs.renameSync(path.join(d, 'base', 'scripts', f), path.join(nb, f));
+    }
+    for (const f of filesIn(path.join(d, 'base', 'launchpoints'), /\.yaml$/)) {
+      const old = path.join(d, 'base', 'launchpoints', f);
+      try {
+        fs.mkdirSync(nb, {recursive: true});
+        fs.writeFileSync(path.join(nb, f), convertOldYaml(fs.readFileSync(old, 'utf8'), path.basename(f, '.yaml')));
+      } catch {
+        // a base copy is only shown when import stops for drift; the next export writes it again
+      }
+      fs.rmSync(old);
+    }
+    for (const k of ['scripts', 'launchpoints']) fs.rmSync(path.join(d, 'base', k), {recursive: true, force: true});
+  }
+  ok(`moved ${yamls.length} script(s) from Manage/scripts + Manage/launchpoints to ${rel(DIR)} (git mv), YAML keys now autoscriptvars, scriptlaunchpoint, launchpointvars`);
+  for (const md of [path.join(P.manage, 'README.md'), path.join(P.manage, 'CHANGES.md')]) {
+    if (!fs.existsSync(md)) continue;
+    const lines = fs.readFileSync(md, 'utf8').split('\n');
+    lines.forEach((l, i) => {
+      if (/\b(scripts|launchpoints)\/|manage (export|diff|import)\b[^\n`]*\bscripts\b/.test(l)) warn(`${rel(md)}:${i + 1} still names the old folders or part: ${l.trim().slice(0, 120)}`);
+    });
+  }
+  return yamls.length;
 }
 
 // ---------------------------------------------------------------- Maximo
@@ -151,8 +261,8 @@ async function fetchScripts(s, names = []) {
 // ---------------------------------------------------------------- drift baseline
 
 const baseDir = t => path.join(P.state, 'manage', t.name);
-const baseJson = t => path.join(baseDir(t), 'scripts.json');
-const baseCopy = (t, kind, file) => path.join(baseDir(t), 'base', kind, file);
+const baseJson = t => path.join(baseDir(t), 'autoscript.json');
+const baseCopy = (t, file) => path.join(baseDir(t), 'base', 'autoscript', file);
 
 function readBaseline(t) {
   try {
@@ -161,8 +271,6 @@ function readBaseline(t) {
     return {};
   }
 }
-
-const sorted = entries => Object.fromEntries(entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
 
 /** what tells whether a script changed in Maximo: rowstamps of the script, its launch points and variables, changedate */
 function stampOf(rec) {
@@ -191,61 +299,33 @@ function driftText(srv, base) {
 
 // ---------------------------------------------------------------- diffs
 
-/** unified diff of two texts (null = no file), labelled; '' when equal */
-function udiff(a, b, labelA, labelB) {
-  if (a === b) return '';
-  const tmp = path.join(P.tmp, `manage-${process.pid}`);
-  fs.mkdirSync(tmp, {recursive: true});
-  const fa = path.join(tmp, 'a');
-  const fb = path.join(tmp, 'b');
-  try {
-    if (a !== null) fs.writeFileSync(fa, a);
-    if (b !== null) fs.writeFileSync(fb, b);
-    const r = git(['diff', '--no-index', '--no-color', a === null ? '/dev/null' : rel(fa), b === null ? '/dev/null' : rel(fb)], {allowFail: true});
-    const lines = String(r.stdout || '').split('\n');
-    const hunk = lines.findIndex(l => l.startsWith('@@'));
-    if (hunk < 0) return '';
-    // git's header names the temp files: label both sides instead
-    return [`--- ${a === null ? '/dev/null' : labelA}`, `+++ ${b === null ? '/dev/null' : labelB}`, ...lines.slice(hunk)].join('\n').replace(/\n+$/, '');
-  } finally {
-    fs.rmSync(tmp, {recursive: true, force: true});
-  }
-}
-
 /** the diff Maximo -> local of one script (source + YAML); '' when the files match */
 function scriptDiff(t, name, srv, loc) {
   const r = srv ? render(srv) : null;
   const ext = loc?.ext || r?.ext;
   const srcLocal = loc?.source === null || loc?.source === undefined ? null : normSource(loc.source);
   const parts = [
-    udiff(r ? r.source : null, srcLocal, `${t.name}:scripts/${name}.${r?.ext || ext}`, `Manage/scripts/${name}.${ext}`),
-    udiff(r ? r.yaml : null, loc ? lf(loc.yaml) : null, `${t.name}:launchpoints/${name}.yaml`, `Manage/launchpoints/${name}.yaml`)
+    udiff(r ? r.source : null, srcLocal, `${t.name}:autoscript/${name}.${r?.ext || ext}`, `${rel(DIR)}/${name}.${ext}`),
+    udiff(r ? r.yaml : null, loc ? lf(loc.yaml) : null, `${t.name}:autoscript/${name}.yaml`, `${rel(DIR)}/${name}.yaml`)
   ];
   return parts.filter(Boolean).join('\n').replace(/\n+$/, '');
 }
 
 // ---------------------------------------------------------------- export
 
-const writeIfChanged = (file, text) => {
-  const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-  if (old === text) return false;
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.writeFileSync(file, text);
-  return true;
-};
-
-/** Maximo -> Manage/scripts + Manage/launchpoints (+ baseline). names = [] for all. */
+/** Maximo -> Manage/autoscript (+ baseline). names = [] for all. */
 export async function exportScripts(s, names = [], {quiet = false} = {}) {
   const t = s.target;
+  migrate();
   const server = await fetchScripts(s, names);
   for (const n of names) if (!server.has(n)) warn(`${n}: no such script on ${t.name}`);
   const baseline = readBaseline(t);
-  const counts = {written: 0, same: 0, migrated: 0};
   const changed = [];
+  let same = 0;
   for (const rec of [...server.values()].sort(by('autoscript'))) {
     const r = render(rec);
     let touched = writeIfChanged(fileOf.source(r.name, r.ext), r.source);
-    for (const other of ['py', 'js', 'txt']) {
+    for (const other of EXTS) {
       const f = fileOf.source(r.name, other);
       if (other !== r.ext && fs.existsSync(f)) {
         fs.rmSync(f); // the language changed: one source file per script
@@ -253,24 +333,17 @@ export async function exportScripts(s, names = [], {quiet = false} = {}) {
       }
     }
     touched = writeIfChanged(fileOf.yaml(r.name), r.yaml) || touched;
-    const txt = path.join(DIR.launchpoints, `${r.name}.txt`);
-    if (fs.existsSync(txt)) {
-      fs.rmSync(txt); // the plain-text format before YAML
-      counts.migrated++;
-    }
-    if (touched) {
-      counts.written++;
-      changed.push(r.name);
-    } else counts.same++;
+    if (touched) changed.push(r.name);
+    else same++;
     baseline[r.name] = {...stampOf(rec), sourceHash: sha256(r.source), yamlHash: sha256(r.yaml), exportedAt: new Date().toISOString()};
-    writeIfChanged(baseCopy(t, 'scripts', `${r.name}.${r.ext}`), r.source);
-    writeIfChanged(baseCopy(t, 'launchpoints', `${r.name}.yaml`), r.yaml);
+    writeIfChanged(baseCopy(t, `${r.name}.${r.ext}`), r.source);
+    writeIfChanged(baseCopy(t, `${r.name}.yaml`), r.yaml);
   }
   fs.mkdirSync(baseDir(t), {recursive: true});
   fs.writeFileSync(baseJson(t), `${JSON.stringify(sorted(Object.entries(baseline)), null, 1)}\n`);
   if (!quiet) {
     if (changed.length && changed.length <= 30) for (const n of changed) console.log(`  ${c.green('M')} ${n}`);
-    ok(`${server.size} script(s) from ${t.name}: ${counts.written} written, ${counts.same} unchanged${counts.migrated ? `, ${counts.migrated} launchpoints/*.txt replaced by .yaml` : ''}`);
+    ok(`${server.size} script(s) from ${t.name}: ${changed.length} written, ${same} unchanged`);
     if (!names.length) {
       const gone = localNames().filter(n => !server.has(n));
       if (gone.length) warn(`only here, not on ${t.name} (kept): ${gone.join(', ')}`);
@@ -285,6 +358,7 @@ export async function exportScripts(s, names = [], {quiet = false} = {}) {
 /** Maximo vs local files; returns {changed, onlyLocal, onlyServer, drift} */
 export async function diffScripts(s, names = [], {print = true} = {}) {
   const t = s.target;
+  migrate();
   const server = await fetchScripts(s, names);
   const baseline = readBaseline(t);
   const list = names.length ? names : [...new Set([...localNames(), ...server.keys()])].sort();
@@ -292,7 +366,7 @@ export async function diffScripts(s, names = [], {print = true} = {}) {
   for (const name of list) {
     const srv = server.get(name);
     const loc = readLocal(name);
-    const hasLocal = !!loc || ['py', 'js', 'txt'].some(e => fs.existsSync(fileOf.source(name, e)));
+    const hasLocal = !!loc || EXTS.some(e => fs.existsSync(fileOf.source(name, e)));
     if (srv && baseline[name] && !sameStamp(stampOf(srv), baseline[name])) res.drift.push(`${name}: ${driftText(srv, baseline[name])}`);
     if (!srv && !hasLocal) {
       warn(`${name}: neither on ${t.name} nor here`);
@@ -329,7 +403,7 @@ function changedFields(srv, loc, keep) {
   const out = {};
   const ignored = [];
   for (const k of new Set([...Object.keys(srv), ...Object.keys(loc)])) {
-    if (k === 'variables' || k === 'launchpoints' || keep.has(k)) continue;
+    if (LISTS.has(k) || keep.has(k)) continue;
     const a = srv[k];
     const b = loc[k];
     if (equal(blank(a) ? null : a, blank(b) ? null : b)) continue;
@@ -342,25 +416,29 @@ function changedFields(srv, loc, keep) {
   return {out, ignored};
 }
 
-const withoutNulls = o => Object.fromEntries(Object.entries(o).filter(([k, v]) => !blank(v) && k !== 'variables'));
+const withoutNulls = o => Object.fromEntries(Object.entries(o).filter(([k, v]) => !blank(v) && !LISTS.has(k)));
 
-/** children by name: [{name, body, what}] for new and changed ones, and the names only on the server */
-function childChanges(srvList, locList, key, kind, nested, createOnly = []) {
+/**
+ * children by name: bodies for new and changed ones, {name, _action: Delete} for the ones only
+ * in Maximo when prune is set (else listed in serverOnly)
+ */
+function childChanges(srvList, locList, key, kind, {prune, nested, createOnly = []} = {}) {
   const srvBy = new Map((srvList || []).map(x => [x[key], x]));
   const seen = new Set();
   const bodies = [];
   const what = [];
   const ignored = [];
+  const serverOnly = [];
   for (const x of locList || []) {
     if (blank(x?.[key])) fail(`a ${kind} without ${key}`);
     seen.add(x[key]);
     const s = srvBy.get(x[key]);
-    const sub = nested ? nested(s?.variables, x.variables, x[key]) : null;
     if (!s) {
-      bodies.push({...withoutNulls(x), ...(sub?.bodies.length ? {launchpointvars: sub.bodies} : {})});
+      bodies.push({...withoutNulls(x), ...(x.launchpointvars?.length ? {launchpointvars: x.launchpointvars.map(withoutNulls)} : {})});
       what.push(`${kind} ${x[key]} (new)`);
       continue;
     }
+    const sub = nested ? nested(s.launchpointvars, x.launchpointvars, x[key]) : null;
     const {out, ignored: ign} = changedFields(s, x, new Set([key, ...createOnly]));
     ignored.push(...ign.map(f => `${kind} ${x[key]}: ${f}`));
     const n = Object.keys(out);
@@ -371,14 +449,20 @@ function childChanges(srvList, locList, key, kind, nested, createOnly = []) {
     if (sub) {
       what.push(...sub.what);
       ignored.push(...sub.ignored);
+      serverOnly.push(...sub.serverOnly);
     }
   }
-  const serverOnly = [...srvBy.keys()].filter(k => !seen.has(k)).map(k => `${kind} ${k}`);
+  for (const k of [...srvBy.keys()].filter(k => !seen.has(k))) {
+    if (prune) {
+      bodies.push({[key]: k, _action: 'Delete'});
+      what.push(`${kind} ${k} (remove)`);
+    } else serverOnly.push(`${kind} ${k}`);
+  }
   return {bodies, what, ignored, serverOnly};
 }
 
 /** what import sends for one script: {body|null, what[], ignored[], serverOnly[]} */
-export function changesOf(srvRec, loc) {
+export function changesOf(srvRec, loc, {prune = true} = {}) {
   const srv = toDoc(srvRec);
   const {out, ignored} = changedFields(srv, loc.doc, new Set(['autoscript']));
   const what = Object.keys(out);
@@ -387,16 +471,13 @@ export function changesOf(srvRec, loc) {
     body.source = normSource(loc.source);
     what.unshift('source');
   }
-  const vars = childChanges(srv.variables, loc.doc.variables, 'varname', 'variable');
+  const vars = childChanges(srv.autoscriptvars, loc.doc.autoscriptvars, 'varname', 'variable', {prune});
   // actionname: only read when Maximo creates an ACTION launch point, never returned
-  const lps = childChanges(
-    srv.launchpoints,
-    loc.doc.launchpoints,
-    'launchpointname',
-    'launch point',
-    (s, l, name) => childChanges(s, l, 'varname', `launch point ${name} variable`),
-    ['actionname']
-  );
+  const lps = childChanges(srv.scriptlaunchpoint, loc.doc.scriptlaunchpoint, 'launchpointname', 'launch point', {
+    prune,
+    createOnly: ['actionname'],
+    nested: (s, l, name) => childChanges(s, l, 'varname', `launch point ${name} variable`, {prune})
+  });
   if (vars.bodies.length) body.autoscriptvars = vars.bodies;
   if (lps.bodies.length) body.scriptlaunchpoint = lps.bodies;
   return {
@@ -411,11 +492,11 @@ export function changesOf(srvRec, loc) {
 export function newScriptBody(loc) {
   const d = loc.doc;
   const body = {autoscript: loc.name};
-  for (const [k, v] of Object.entries(d)) if (k !== 'variables' && k !== 'launchpoints' && !READ_ONLY.has(k) && !blank(v)) body[k] = v;
+  for (const [k, v] of Object.entries(d)) if (!LISTS.has(k) && !READ_ONLY.has(k) && !blank(v)) body[k] = v;
   body.source = normSource(loc.source);
-  if (d.variables.length) body.autoscriptvars = d.variables.map(withoutNulls);
-  if (d.launchpoints.length) {
-    body.scriptlaunchpoint = d.launchpoints.map(lp => ({...withoutNulls(lp), ...(lp.variables?.length ? {launchpointvars: lp.variables.map(withoutNulls)} : {})}));
+  if (d.autoscriptvars.length) body.autoscriptvars = d.autoscriptvars.map(withoutNulls);
+  if (d.scriptlaunchpoint.length) {
+    body.scriptlaunchpoint = d.scriptlaunchpoint.map(lp => ({...withoutNulls(lp), ...(lp.launchpointvars?.length ? {launchpointvars: lp.launchpointvars.map(withoutNulls)} : {})}));
   }
   return body;
 }
@@ -433,20 +514,23 @@ const actionNotes = launchpoints =>
 /** local files -> Maximo. names = [] for every local script. */
 export async function importScripts(s, names, opt = {}) {
   const t = s.target;
+  const prune = !opt['no-prune'];
+  migrate();
   const want = names.length ? names : localNames();
-  if (!want.length) fail(`no local scripts (${rel(DIR.launchpoints)}/*.yaml)`);
+  if (!want.length) fail(`no local scripts (${rel(DIR)}/*.yaml)`);
   const locals = [];
   for (const name of want) {
     const loc = readLocal(name);
     if (loc) locals.push(loc);
     else if (names.length) fail(`${name}: no ${rel(fileOf.yaml(name))}`);
-    else warn(`${name}: ${rel(DIR.scripts)} has its source but there is no ${rel(fileOf.yaml(name))}: skipped`);
+    else warn(`${name}: ${rel(DIR)} has its source but no ${name}.yaml: skipped`);
   }
   const server = await fetchScripts(s, locals.map(l => l.name));
   const baseline = readBaseline(t);
   const plan = [];
   const stopped = [];
   let same = 0;
+  const show = p => opt['dry-run'] && console.log(c.dim(`  would send: ${p.kind === 'new' ? `POST ${OS}` : `PATCH ${p.href}`} ${JSON.stringify(p.body)}`));
   for (const loc of locals) {
     const srv = server.get(loc.name);
     if (!srv) {
@@ -454,13 +538,15 @@ export async function importScripts(s, names, opt = {}) {
       if (!loc.doc.scriptlanguage) fail(`${rel(loc.yamlFile)}: a new script needs scriptlanguage`);
       const d = scriptDiff(t, loc.name, null, loc);
       console.log(`${c.bold(`${loc.name}: new on ${t.name} (POST)`)}\n${d}\n`);
-      for (const w of actionNotes(loc.doc.launchpoints)) info(`${loc.name}: ${w}`);
-      plan.push({name: loc.name, kind: 'new', body: newScriptBody(loc)});
+      for (const w of actionNotes(loc.doc.scriptlaunchpoint)) info(`${loc.name}: ${w}`);
+      const p = {name: loc.name, kind: 'new', body: newScriptBody(loc)};
+      show(p);
+      plan.push(p);
       continue;
     }
     if (loc.source === null) warn(`${loc.name}: no ${rel(loc.sourceFile)}: the source in Maximo stays as it is`);
-    const ch = changesOf(srv, loc);
-    for (const x of ch.serverOnly) warn(`${loc.name}: ${x} exists on ${t.name} only (not deleted)`);
+    const ch = changesOf(srv, loc, {prune});
+    for (const x of ch.serverOnly) warn(`${loc.name}: ${x} exists on ${t.name} only (kept: --no-prune)`);
     if (ch.ignored.length) info(`${loc.name}: set by Maximo, not sent: ${ch.ignored.join(', ')}`);
     if (!ch.body) {
       same++;
@@ -476,12 +562,12 @@ export async function importScripts(s, names, opt = {}) {
           `${c.dim(`${t.name} now -> local files:`)}\n${d}\n`
       );
       const r = render(srv);
-      const bs = baseCopy(t, 'scripts', `${loc.name}.${r.ext}`);
-      const byml = baseCopy(t, 'launchpoints', `${loc.name}.yaml`);
+      const bs = baseCopy(t, `${loc.name}.${r.ext}`);
+      const byml = baseCopy(t, `${loc.name}.yaml`);
       if (base && fs.existsSync(byml)) {
         const bd = [
-          udiff(fs.existsSync(bs) ? fs.readFileSync(bs, 'utf8') : null, r.source, `export:scripts/${loc.name}.${r.ext}`, `${t.name}:scripts/${loc.name}.${r.ext}`),
-          udiff(fs.readFileSync(byml, 'utf8'), r.yaml, `export:launchpoints/${loc.name}.yaml`, `${t.name}:launchpoints/${loc.name}.yaml`)
+          udiff(fs.existsSync(bs) ? fs.readFileSync(bs, 'utf8') : null, r.source, `export:autoscript/${loc.name}.${r.ext}`, `${t.name}:autoscript/${loc.name}.${r.ext}`),
+          udiff(fs.readFileSync(byml, 'utf8'), r.yaml, `export:autoscript/${loc.name}.yaml`, `${t.name}:autoscript/${loc.name}.yaml`)
         ]
           .filter(Boolean)
           .join('\n');
@@ -490,13 +576,15 @@ export async function importScripts(s, names, opt = {}) {
       continue;
     }
     console.log(`${c.bold(`${loc.name}: changed (PATCH${drifted ? ', --force' : ''}): ${ch.what.join('; ')}`)}\n${d}\n`);
-    const newLps = (loc.doc.launchpoints || []).filter(lp => !(srv.scriptlaunchpoint || []).some(x => x.launchpointname === lp.launchpointname));
+    const newLps = (loc.doc.scriptlaunchpoint || []).filter(lp => !(srv.scriptlaunchpoint || []).some(x => x.launchpointname === lp.launchpointname));
     for (const w of actionNotes(newLps)) info(`${loc.name}: ${w}`);
-    plan.push({name: loc.name, kind: 'change', href: pathOf(srv.href), body: ch.body});
+    const p = {name: loc.name, kind: 'change', href: pathOf(srv.href), body: ch.body};
+    show(p);
+    plan.push(p);
   }
-  const summary = `${plan.filter(p => p.kind === 'new').length} new, ${plan.filter(p => p.kind === 'change').length} changed, ${same} unchanged${stopped.length ? `, ${stopped.length} stopped` : ''} (target ${t.name})`;
+  const summary = `${plan.filter(p => p.kind === 'new').length} new, ${plan.filter(p => p.kind === 'change').length} changed, ${same} unchanged${stopped.length ? `, ${stopped.length} stopped` : ''} (target ${t.name}${prune ? '' : ', --no-prune'})`;
   const stopMsg = () =>
-    `not sent, changed in Maximo after the last export: ${stopped.join(', ')}. Take Maximo's version with mdt manage export scripts <NAME>, or overwrite it with --force.`;
+    `not sent, changed in Maximo after the last export: ${stopped.join(', ')}. Take Maximo's version with mdt manage export autoscript <NAME>, or overwrite it with --force.`;
   if (opt['dry-run'] || !plan.length) {
     info(`${summary}${opt['dry-run'] ? '. Dry run: nothing sent' : '. Nothing to send'}`);
     if (stopped.length) fail(stopMsg());

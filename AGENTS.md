@@ -90,13 +90,17 @@ server (UAT or prod data).
 - Layout: `Mobile/Framework/OOTB` + `Mobile/Apps/OOTB/<APP>` are IBM's pristine sources;
   `Mobile/Framework/CUSTOMIZED` + `Mobile/Apps/CUSTOMIZED/<APP>` are the project's. Builds
   use CUSTOMIZED.
-- `Manage/` tracks Maximo Manage configuration (`Manage/README.md`): automation scripts in
-  `scripts/` + `launchpoints/` (`mdt manage export|diff|import scripts`), Application
-  Designer exports in `apps/` and `system/`. Edit `Manage/CHANGES.md` only when the user
-  asks for it. Before an import: `mdt manage diff scripts`, then `import --dry-run`, and
-  name the target. Without a terminal, import needs `--yes`: pass it only when the policy
-  allows the import (under `ask` the user's approval is that yes). Don't use `--force`
-  (it overwrites changes made in Maximo since the export) unless the user said so.
+- `Manage/` tracks Maximo Manage configuration (`Manage/README.md`). The parts are named after
+  Maximo's tables (`mdt manage export|diff|import <part>`): `autoscript/` (automation
+  scripts), `maxgroup/` (security groups), `groupuser/` (their members), `maxdomain/`
+  (domains). Application Designer exports are in `apps/` and `system/`. Edit
+  `Manage/CHANGES.md` only when the user asks for it. Before an import: `mdt manage diff
+  <part>`, then `import --dry-run`, and name the target. Import makes Maximo match the files,
+  so it also removes rows that are only in Maximo (rights, members, domain values, launch
+  points). The dry run lists them; `--no-prune` keeps them. Without a terminal, import needs
+  `--yes`: pass it only when the policy allows the import (under `ask` the user's approval
+  is that yes). Don't use `--force` (it overwrites changes made in Maximo since the export)
+  unless the user said so.
 - `workspace/` holds the user's local files (specs, test docs, notes). It is git-ignored,
   and agents may read it and write scratch output there.
 - **Never edit OOTB by hand.** It only changes through `mdt mobile ootb framework|app` during a

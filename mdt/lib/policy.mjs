@@ -11,9 +11,9 @@ import {ROOT} from './util.mjs';
 
 export const POLICY_FILES = [path.join(ROOT, 'AGENTS.md'), path.join(ROOT, 'AGENTS.local.md')];
 
-// Manage parts with their own import override key manage-import-<part>. A new part
-// (app XML, security, ...) is one entry here.
-export const MANAGE_PARTS = ['scripts'];
+// Manage parts with their own import override key manage-import-<part>, named after Maximo's
+// tables. A new part is one entry here.
+export const MANAGE_PARTS = ['autoscript', 'maxgroup', 'groupuser', 'maxdomain'];
 
 const IMPORT_LEVELS = ['never', 'ask', 'auto'];
 
@@ -36,7 +36,7 @@ export const LEVELS = {
 export const OPTIONAL = Object.fromEntries(MANAGE_PARTS.map(p => [`manage-import-${p}`, 'manage-import']));
 
 /** old key names, still read; `mdt policy set` writes the new ones */
-export const ALIASES = {framework: 'mobile-framework', apps: 'mobile-apps', uploads: 'mobile-publish'};
+export const ALIASES = {framework: 'mobile-framework', apps: 'mobile-apps', uploads: 'mobile-publish', 'manage-import-scripts': 'manage-import-autoscript'};
 
 export const DEFAULTS = {
   device: 'ask',
