@@ -20,7 +20,7 @@ the keys in a file are Maximo's table and attribute names, the same ones the RES
 | `maxgroup` | `Manage/maxgroup/<GROUPNAME>.yaml` | MAXGROUP | applicationauth, siteauth, locauth, glauth, laborauth, repfacauth, collectionauth, securityrestrict, limittolerance | MXAPIGROUP |
 | `groupuser` | `Manage/groupuser/<GROUPNAME>.yaml` | GROUPUSER | none (one row per user) | MXAPIGROUP, child groupuser |
 | `maxdomain` | `Manage/maxdomain/<DOMAINID>.yaml` | MAXDOMAIN | synonymdomain, alndomain, numericdomain, numrangedomain, maxtabledomain with crossoverdomain, maxdomvalcond | MXAPIDOMAIN |
-| `persongroup` (later) | `Manage/persongroup/<PERSONGROUP>.yaml` | PERSONGROUP | persongroupteam | MXAPIPERSONGROUP |
+| `persongroup`, `persongroupteam` (built 2026-12-07 as two parts, see the end of this file) | `Manage/persongroup/<PERSONGROUP>.yaml`, `Manage/persongroupteam/<PERSONGROUP>.yaml` | PERSONGROUP, PERSONGROUPTEAM | none | MXAPIPERSONGROUP |
 
 Commands follow: `mdt manage export maxgroup`, `mdt manage diff maxdomain WOSTATUS`, and so on.
 Policy keys `manage-import-maxgroup`, `manage-import-groupuser` and `manage-import-maxdomain`
@@ -307,3 +307,29 @@ Decided with the user:
   DELETE and child rows (`_action: Delete`) worked on all three on Bela (2026-12-04). Until import is built for a part, `import` shows the differences and
   where to change them by hand, and sends nothing. The parts get `manage-import-<part>` keys
   when their import writes.
+
+## Person groups and cron tasks (2026-12-07)
+
+Three more parts with import: `persongroup` (PERSONGROUP), `persongroupteam` (PERSONGROUPTEAM,
+both through MXAPIPERSONGROUP) and `crontaskdef` (CRONTASKDEF with CRONTASKINSTANCE and
+CRONTASKPARAM, through MXAPICRONTASKDEF). The reference is docs/internals.md, "persongroup,
+persongroupteam" and "crontaskdef".
+
+Why now: a project needed a person group and a cron task instance per cost center, made the
+same way in every environment, with a script in Maximo that keeps the members.
+
+Decided with the user:
+
+- Person groups are two parts, like maxgroup and groupuser, although the plan of 2026-11-27
+  had the members in the group's file. The members change in Maximo (a script, the users); an
+  import of the group's settings must not remove them.
+- Cron tasks get an import. On 2026-11-18 they were left read-only because of the reload:
+  Maximo sets reloadreqtime itself when an instance's fields change, and `reloadreq: true`
+  covers a change of parameter values only, so import needs no separate reload step.
+- Export everything, as for the other parts: every person group, every member row, every cron
+  task with `active`, `schedule` and `runasuserid`. Only the values of password-like
+  parameters stay out of the files.
+- Import follows the engine's rules: Maximo holds what the file says, so an instance that is
+  only in Maximo is removed (unless `--no-prune`), and the drift check stops an import when
+  the cron task changed in Maximo after the last export. Parameter rows are Maximo's: import
+  sets values, never adds or deletes rows.

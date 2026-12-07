@@ -110,6 +110,7 @@ const part = recordPart({
   header,
   check,
   prepare,
+  fresh: rec => !(rec.groupuser || []).length,
   plan
 });
 

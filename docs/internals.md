@@ -17,6 +17,7 @@ mdt/lib/comm/          communicators, they move data and know nothing about its 
 mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
                        upgrade, image), manage-autoscript.mjs, manage-common.mjs (the record
                        engine), manage-maxgroup.mjs, manage-groupuser.mjs, manage-maxdomain.mjs,
+                       manage-persongroup.mjs, manage-persongroupteam.mjs, manage-crontaskdef.mjs,
                        manage-maxintobject.mjs, manage-oslcquery.mjs, manage-query.mjs, yaml.mjs
 mdt/agent/             policy-hook.mjs (Claude Code PreToolUse hook), claude-settings.json
 mdt/container/         scripts that run inside the graphite-configuration container
@@ -282,7 +283,7 @@ interoperate with IBM's ES5 classes).
   in the same PATCH. `--no-prune` keeps them and lists them. Scripts themselves are never
   deleted. `--dry-run` prints the request body.
 
-## Manage: the record engine, maxgroup, groupuser, maxdomain, maxintobject, oslcquery, query
+## Manage: the record engine, maxgroup, groupuser, maxdomain, persongroup, persongroupteam, crontaskdef, maxintobject, oslcquery, query
 
 - `lib/config/manage-common.mjs`, `recordPart(spec)`: export, diff and import for parts that
   keep one YAML file per record. A part gives its object structure, key field, a cheap id
@@ -310,6 +311,9 @@ interoperate with IBM's ES5 classes).
 | maxdomvalcond | valueid, objectname, conditionnum (objectname may be empty) |
 | applicationauth | app, optionname |
 | groupuser | userid |
+| persongroupteam | resppartygroup, respparty, usefororg, useforsite |
+| crontaskinstance | instancename |
+| crontaskparam (in crontaskinstance) | parameter (values only: rows are never added or deleted) |
 
 ### maxgroup (MXAPIGROUP)
 
@@ -370,6 +374,54 @@ interoperate with IBM's ES5 classes).
   `<DOMAINID>|<value>`) and kept in maxdomvalcond, where it is the key.
 - A new domain is one POST with its rows. A domain's type can't change.
 - Descriptions come in the API key user's language (Slovenian on Bela).
+
+### persongroup, persongroupteam (PERSONGROUP, PERSONGROUPTEAM through MXAPIPERSONGROUP)
+
+- Two tables, two parts, like maxgroup and groupuser: `Manage/persongroup/<PERSONGROUP>.yaml`
+  holds the group's own fields, `Manage/persongroupteam/<PERSONGROUP>.yaml` its members. A
+  script or a user that changes members in Maximo then never collides with an import of the
+  group's settings. Bela has 170 person groups with 373 member rows (one group has none).
+- A PERSONGROUPTEAM row is a member (`resppartygroup`) and the person who answers for it
+  (`respparty`): the member itself, or an alternate of that member (1 alternate row on Bela).
+  `resppartygroupseq` orders the members, `resppartyseq` the alternates of one member.
+  `groupdefault`, `orgdefault` and `sitedefault` (with `usefororg`, `useforsite`) mark the
+  defaults. Rows are matched by resppartygroup, respparty, usefororg and useforsite.
+- MXAPIPERSONGROUP reads the members through the relationship PERSONGROUPTEAM_NONCNSLTNT.
+- persongroupteam import checks the persons of new rows through `os/mxapiperson`
+  (`personid in [...]`); unknown ones are listed and their rows left out. A file for a group
+  that isn't on the target is not sent: import persongroup first.
+- REST writes need INSERT, SAVE and DELETE on MXAPIPERSONGROUP (Bela's MAXADMIN had READ only).
+- Tested on Bela on 2026-12-07: export, diff and import dry runs. The import requests were not
+  sent yet: the API key user's new rights were not active (Maximo applies a group's new rights
+  only after the sessions of its users end).
+- A member import to a group that was just created has no export baseline; the engine's
+  `fresh` lets it through while the group has no members (groupuser does the same).
+
+### crontaskdef (CRONTASKDEF, CRONTASKINSTANCE, CRONTASKPARAM through MXAPICRONTASKDEF)
+
+- One file per cron task: its fields, `crontaskinstance` by `instancename`, and in each
+  instance `crontaskparam` by `parameter`. Bela has 129 cron tasks, 208 instances and 265
+  parameter rows (0.5 MB). Cron task names keep their case (`MobileDbGeneration`).
+- Not in the file: `reloadreq` (not persistent) and `reloadreqtime`, which Maximo sets, and
+  the run history. The values of parameters whose name looks like a password (`pass`, `pwd`,
+  `credential`, `secret`, `token`, `apikey`) are neither exported nor sent; a value for one in
+  a file is reported. Other values are exported as they are, account names included
+  (`Principal` of LDAPSYNC and VMMSYNC on Bela).
+- Maximo creates the parameter rows of a new instance itself, from the cron task's class, with
+  its defaults. Import therefore sends two requests: a PATCH with the cron task's changed
+  fields and its instance rows (new ones with all their fields, changed ones with the changed
+  fields, instances only in Maximo as `{instancename, "_action": "Delete"}` unless
+  `--no-prune`), then a PATCH with `{instancename, reloadreq: true, crontaskparam: [{parameter,
+  value}]}` for the values that differ. A new instance keeps Maximo's default where the file
+  has no value; for an existing one, a value that the file no longer has is cleared (`""`).
+  A parameter the cron task doesn't have is reported, not sent.
+- Reload: Maximo sets `reloadreqtime` itself when an instance's own fields change, but not
+  when only parameter values do. `reloadreq: true` in the same request does it (the Reload
+  Request action of Cron Task Setup).
+- Tested on Bela on 2026-12-07 with an inactive instance of MobileDbGeneration: added (Maximo
+  created its 5 parameter rows), fields and values changed, a value cleared, removed.
+- `active`, `schedule` and `runasuserid` are in the file like every other field: an import
+  of a file from another environment sets them too.
 
 ### maxintobject, oslcquery, query (object structures and queries)
 

@@ -13,9 +13,10 @@ part by part. Two parts so far:
 - **Manage**: Maximo Manage configuration as files, part by part and named after Maximo's
   tables (`mdt manage export|diff|import <part>`): automation scripts (`autoscript`),
   security groups (`maxgroup`) and their members (`groupuser`), domains (`maxdomain`),
-  object structures (`maxintobject`), their query definitions (`oslcquery`) and the
-  applications' saved queries (`query`). Also Application Designer exports, and a change
-  log for what has no export.
+  person groups (`persongroup`) and their members (`persongroupteam`), cron tasks
+  (`crontaskdef`), object structures (`maxintobject`), their query definitions
+  (`oslcquery`) and the applications' saved queries (`query`). Also Application Designer
+  exports, and a change log for what has no export.
 
 ```
 mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace> <command>    Git Bash / macOS / Linux
@@ -25,7 +26,7 @@ mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace>
 |---|---|
 | `mdt mobile` | `build`, `push`, `deploy`, `package`, `upload`, `publish`, `ootb`, `upgrade`, `diff`, `app import`, `image build`, `env`, `backup`, `restore`, `reload` |
 | `mdt device` | `status`, `adb`, `ui`, `tap`, `type`, `key`, `scroll`, `wait`, `state`, `eval`, `console`, `screenshot`, `logcat` |
-| `mdt manage` | `export`, `diff`, `import` + a part (`autoscript`, `maxgroup`, `groupuser`, `maxdomain`, `maxintobject`, `oslcquery`, `query`) |
+| `mdt manage` | `export`, `diff`, `import` + a part (`autoscript`, `maxgroup`, `groupuser`, `maxdomain`, `persongroup`, `persongroupteam`, `crontaskdef`, `maxintobject`, `oslcquery`, `query`) |
 | `mdt rest` | `GET\|POST\|PATCH\|DELETE <path>`: Maximo REST with a target's API key |
 | general | `init`, `doctor`, `status`, `policy`, `help` |
 
@@ -43,7 +44,7 @@ Mobile/
   Apps/
     OOTB/TECHMOBILE/   IBM app sources as shipped (MAF Configuration download)        (mdt mobile ootb app)
     CUSTOMIZED/TECHMOBILE/   your app; builds, pushes and publishes use it            (you)
-Manage/                Maximo Manage configuration: autoscript/ maxgroup/ groupuser/ maxdomain/ maxintobject/ oslcquery/ query/ (mdt manage), apps/, system/, CHANGES.md
+Manage/                Maximo Manage configuration: autoscript/ maxgroup/ groupuser/ maxdomain/ persongroup/ persongroupteam/ crontaskdef/ maxintobject/ oslcquery/ query/ (mdt manage), apps/, system/, CHANGES.md
 images/                IBM image tars (local only, 3.5 GB each)
 patches/               mdt mobile diff output: what you changed vs OOTB, per tree (review)
 targets/               Maximo environments (local only: credentials)
@@ -87,6 +88,8 @@ forwards. Use one adb for everything: start scrcpy with `ADB=<mdt's adb.exe>`, o
 4. **Manage.** With a target in `targets/<name>.json`: `mdt manage export autoscript --target <name>`
    writes every automation script into `Manage/autoscript/`. `export maxgroup`, `export groupuser`
    and `export maxdomain WOSTATUS 'PREFIX*'` (or `--all`) write the security groups, members and domains,
+   `export persongroup`, `export persongroupteam` and `export crontaskdef` the person groups, their
+   members and the cron tasks,
    `export maxintobject`, `export oslcquery` and `export query` the object structures, their query
    definitions and the saved queries.
 5. **Commit the starting point.** Run `git add -A && git commit -m "Baseline"`, then
@@ -165,6 +168,9 @@ The parts are named after Maximo's tables. Each has `export`, `diff` and `import
 | `maxgroup` | `Manage/maxgroup/<GROUP>.yaml`: settings, `applicationauth` (app: [options]), `siteauth`, `locauth`, `securityrestrict`, `limittolerance`, ... | every group |
 | `groupuser` | `Manage/groupuser/<GROUP>.yaml`: the group's userids | every group |
 | `maxdomain` | `Manage/maxdomain/<DOMAINID>.yaml`: settings, `synonymdomain`, `alndomain`, `numericdomain`, `numrangedomain`, `maxtabledomain`, `maxdomvalcond` | the domains that have a file (`--all`: every domain) |
+| `persongroup` | `Manage/persongroup/<GROUP>.yaml`: the person group's settings | every person group |
+| `persongroupteam` | `Manage/persongroupteam/<GROUP>.yaml`: the group's members (`persongroupteam` rows: `resppartygroup` is the member, `respparty` the member itself or an alternate) | every person group |
+| `crontaskdef` | `Manage/crontaskdef/<CRONTASK>.yaml`: the cron task's fields, `crontaskinstance` (by `instancename`) with `crontaskparam` | every cron task |
 | `maxintobject` | `Manage/maxintobject/<OS>.yaml`: settings, `maxintobjdetail` (objects by `hierarchypath`) with `maxintobjcols` and `maxintobjalias`, `maxintobjapp` | every object structure |
 | `oslcquery` | `Manage/oslcquery/<OS>.yaml`: the object structure's query definitions (`oslcquery` rows by `clausename`), the saved-query names of REST and Mobile datasources | every object structure that has one |
 | `query` | `Manage/query/<APP>.yaml`: the application's saved queries (`query` rows by `clausename` and `owner`, public and private) | every application that has one |
@@ -194,6 +200,14 @@ mdt manage import maxgroup MXEL_MOBILE --target uat   # send them, then re-expor
   (GRPREASSIGNAUTH) for each group it changes. The dry run lists the groups it may not change.
 - `autoscript` was called `scripts`. Its first run moves `Manage/scripts/` and
   `Manage/launchpoints/` to `Manage/autoscript/` with `git mv`.
+- `persongroupteam` import reports the persons that don't exist on the target and leaves
+  them out. Import the group itself (`persongroup`) first.
+- `crontaskdef` import adds, changes and removes instances and sets parameter values.
+  Maximo creates an instance's parameter rows itself, so the values go in a second request,
+  together with a reload request. The values of password-like parameters (`Credential`,
+  `Password`, ...) are neither exported nor sent. `active`, `schedule` and `runasuserid` are
+  in the file like every other field: check them before importing a file that came from
+  another environment.
 - `maxintobject`, `oslcquery` and `query` have `export` and `diff`. Their `import` sends
   nothing: it shows the differences and where to change them by hand (Object Structures,
   Query Definition, the application's queries): their import is not built yet. REST writes
@@ -248,7 +262,7 @@ environment; configuration parts are folders in git.
 | `mobile-publish` | never / **ask** | `mdt mobile upload`/`publish`, image pushes (was `uploads`) |
 | `manage` | read-only / ask / **auto** | edits under `Manage/`, `mdt manage export` |
 | `manage-import` | never / **ask** / auto | writing any Manage part to a server |
-| `manage-import-<part>` | never / ask / auto, unset | overrides `manage-import` for one part (`manage-import-autoscript`, `-maxgroup`, `-groupuser`, `-maxdomain`; `manage-import-scripts` is read as `manage-import-autoscript`) |
+| `manage-import-<part>` | never / ask / auto, unset | overrides `manage-import` for one part (`manage-import-autoscript`, `-maxgroup`, `-groupuser`, `-maxdomain`, `-persongroup`, `-persongroupteam`, `-crontaskdef`; `manage-import-scripts` is read as `manage-import-autoscript`) |
 
 Writing to a server needs both keys: `mdt manage import` follows `manage-import[-<part>]`
 **and** `rest` (`ask` or `auto`), and the stricter one decides. Exporting and diffing need

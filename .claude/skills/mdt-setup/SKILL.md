@@ -1,6 +1,6 @@
 ---
 name: mdt-setup
-description: Set up a Maximo project (Mobile + Manage) from the MaximoDevTools template - new private repo, graphite-configuration image tar into images/, Mobile/Framework/OOTB from the image, pristine app downloads into Mobile/Apps/OOTB, the customized apps into Mobile/Apps/CUSTOMIZED, build env, the first Manage export (autoscript, maxgroup, groupuser, maxdomain, maxintobject, oslcquery, query), first commit. Also prerequisites (Node, Podman, adb) and `mdt init` / `mdt doctor` problems.
+description: Set up a Maximo project (Mobile + Manage) from the MaximoDevTools template - new private repo, graphite-configuration image tar into images/, Mobile/Framework/OOTB from the image, pristine app downloads into Mobile/Apps/OOTB, the customized apps into Mobile/Apps/CUSTOMIZED, build env, the first Manage export (autoscript, maxgroup, groupuser, maxdomain, persongroup, persongroupteam, crontaskdef, maxintobject, oslcquery, query), first commit. Also prerequisites (Node, Podman, adb) and `mdt init` / `mdt doctor` problems.
 ---
 
 # Setting up a project
@@ -32,6 +32,8 @@ IBM code; a project repo does, so it must be private.
    `targets/<name>.json` (`targets/README.md`), then `mdt manage export autoscript --target <name>`
    writes every automation script into `Manage/autoscript/`, and `export maxgroup`, `export groupuser`
    and `export maxdomain <NAMEs or --all>` the security groups, their members and domains;
+   `export persongroup`, `export persongroupteam` and `export crontaskdef` the person groups, their
+   members and the cron tasks;
    `export maxintobject`, `export oslcquery` and `export query` the object structures, their query
    definitions and the saved queries (export and diff only).
 5. `mdt status`, then `mdt mobile diff` (what's customized vs OOTB) and `mdt mobile build <app>`.

@@ -307,6 +307,8 @@ export function matchNames(names, ids) {
  *   header(id) -> text,                 // comment lines on top of the file
  *   check(doc, file),                   // validate a local document (fail on errors)
  *   prepare(s, [{doc, srv}]) -> ctx,    // optional, import only: what plan() needs besides the record
+ *   fresh(record) -> bool,              // optional: a record with nothing an import could overwrite (no
+ *                                       // rows yet): import sends to it without an export baseline
  *   plan(srvRecord|null, doc, {prune, ctx}) -> {kind, what[], notSent[], serverOnly[], requests[]}
  *                                       // requests: {method, path, data}; path null = the record
  *                                       // that the POST before it created
@@ -469,7 +471,8 @@ export function recordPart(spec) {
       }
       const srvYaml = srv ? render(srv) : null;
       const d = diffOf(t, id, srvYaml, loc);
-      const drift = srv && drifted(baseline, sid, srvYaml);
+      // a record another part has just created (a new group without members) was never exported
+      const drift = srv && drifted(baseline, sid, srvYaml) && !(!baseline[sid] && spec.fresh?.(srv));
       if (drift && !opt.force) {
         stopped.push(id);
         const why = baseline[sid] ? 'changed in Maximo after the last export' : `no export baseline for ${t.name}`;

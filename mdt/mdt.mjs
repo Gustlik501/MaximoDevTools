@@ -15,11 +15,14 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import * as proj from './lib/config/mobile.mjs';
 import * as manageAutoscript from './lib/config/manage-autoscript.mjs';
+import * as manageCrontaskdef from './lib/config/manage-crontaskdef.mjs';
 import * as manageGroupuser from './lib/config/manage-groupuser.mjs';
 import * as manageMaxdomain from './lib/config/manage-maxdomain.mjs';
 import * as manageMaxgroup from './lib/config/manage-maxgroup.mjs';
 import * as manageMaxintobject from './lib/config/manage-maxintobject.mjs';
 import * as manageOslcquery from './lib/config/manage-oslcquery.mjs';
+import * as managePersongroup from './lib/config/manage-persongroup.mjs';
+import * as managePersongroupteam from './lib/config/manage-persongroupteam.mjs';
 import * as manageQuery from './lib/config/manage-query.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
@@ -581,6 +584,9 @@ const MANAGE = {
   maxgroup: {export: manageMaxgroup.exportMaxgroup, diff: manageMaxgroup.diffMaxgroup, import: manageMaxgroup.importMaxgroup, keepCase: true},
   groupuser: {export: manageGroupuser.exportGroupuser, diff: manageGroupuser.diffGroupuser, import: manageGroupuser.importGroupuser, keepCase: true},
   maxdomain: {export: manageMaxdomain.exportMaxdomain, diff: manageMaxdomain.diffMaxdomain, import: manageMaxdomain.importMaxdomain},
+  persongroup: {export: managePersongroup.exportPersongroup, diff: managePersongroup.diffPersongroup, import: managePersongroup.importPersongroup},
+  persongroupteam: {export: managePersongroupteam.exportPersongroupteam, diff: managePersongroupteam.diffPersongroupteam, import: managePersongroupteam.importPersongroupteam},
+  crontaskdef: {export: manageCrontaskdef.exportCrontaskdef, diff: manageCrontaskdef.diffCrontaskdef, import: manageCrontaskdef.importCrontaskdef, keepCase: true},
   // export and diff; their import shows the differences and where to change them by hand
   maxintobject: {export: manageMaxintobject.exportMaxintobject, diff: manageMaxintobject.diffMaxintobject, import: manageMaxintobject.importMaxintobject},
   oslcquery: {export: manageOslcquery.exportOslcquery, diff: manageOslcquery.diffOslcquery, import: manageOslcquery.importOslcquery},
@@ -677,7 +683,8 @@ namespaces
   device    the connected Android device: status, adb, ui, tap, type, key, scroll, wait, state,
             eval, console, screenshot, logcat
   manage    Maximo Manage configuration (Manage/): export | diff | import <part>
-            parts: autoscript, maxgroup, groupuser, maxdomain, maxintobject, oslcquery, query
+            parts: autoscript, maxgroup, groupuser, maxdomain, persongroup, persongroupteam, crontaskdef,
+            maxintobject, oslcquery, query
   rest      Maximo REST with a target's API key: mdt rest GET|POST|PATCH|DELETE <path>
 
 general
@@ -692,6 +699,8 @@ project layout
   Manage/autoscript/<NAME>.py|js + <NAME>.yaml               automation scripts: source / fields and launch points
   Manage/maxgroup/<GROUP>.yaml  Manage/groupuser/<GROUP>.yaml  security groups: rights and settings / members
   Manage/maxdomain/<DOMAINID>.yaml                             domains: statuses, value lists, table domains
+  Manage/persongroup/<GROUP>.yaml  Manage/persongroupteam/<GROUP>.yaml  person groups: settings / members
+  Manage/crontaskdef/<CRONTASK>.yaml                           cron tasks with their instances and parameters
   Manage/maxintobject/<OS>.yaml  Manage/oslcquery/<OS>.yaml  object structures / their query definitions
   Manage/query/<APP>.yaml                                      saved queries of the applications
 `,
@@ -758,6 +767,14 @@ parts (named after Maximo's tables)
   maxdomain   domains: Manage/maxdomain/<DOMAINID>.yaml (synonymdomain, alndomain, numericdomain,
               numrangedomain, maxtabledomain/crossoverdomain, maxdomvalcond). Without NAMEs: the domains that
               have a file here; --all: every domain.
+  persongroup person groups: Manage/persongroup/<GROUP>.yaml (settings). Without NAMEs: every person group.
+  persongroupteam  members of person groups: Manage/persongroupteam/<GROUP>.yaml (persongroupteam rows:
+              resppartygroup is the member, respparty the member itself or an alternate). Without NAMEs:
+              every person group. Persons that don't exist on the target are reported, not sent.
+  crontaskdef cron tasks: Manage/crontaskdef/<CRONTASK>.yaml (fields, crontaskinstance by instancename with
+              crontaskparam). Without NAMEs: every cron task. Import adds, changes and (unless --no-prune)
+              removes instances and sets parameter values; Maximo creates the parameter rows itself. The
+              values of password-like parameters are neither exported nor sent.
   maxintobject  object structures: Manage/maxintobject/<OS>.yaml (settings, maxintobjdetail with maxintobjcols
               and maxintobjalias, maxintobjapp). Without NAMEs: every object structure.
   oslcquery   query definitions of object structures (the saved-query names of REST and Mobile datasources):
