@@ -286,3 +286,24 @@ tests against Bela run in MobileDeployAgent after the copy, or with a git-ignore
 - The first version uses MXAPIGROUP only. Export covers everything. Import writes the fields,
   rights and members and reports the rest. An object structure of mdt's own for the other
   tables (modelled on DMMAXGROUP) can come later.
+
+## Object structures and queries (2026-12-03)
+
+Three more parts, as Maximo keeps the tables: `maxintobject` (MAXINTOBJECT through MXINTOBJECT,
+one file per object structure with maxintobjdetail, maxintobjcols, maxintobjalias and
+maxintobjapp), `oslcquery` (OSLCQUERY through MXAPIOSLCQUERY, one file per object structure)
+and `query` (QUERY through MXAPIQUERY, one file per application). The reference is
+docs/internals.md, "maxintobject, oslcquery, query".
+
+Decided with the user:
+
+- Follow IBM's structure exactly: OSLCQUERY is a table of its own (linked by intobjectname),
+  not part of the object structure file, and QUERY is a part of its own that appclause rows
+  point to.
+- Export everything: every object structure, every query definition, every saved query,
+  private ones included.
+- Export and diff first. REST writes to all three tables need INSERT, SAVE and DELETE on their
+  object structures (with READ only: BMXAA0031E, BMXAA0024E); with all four rights, POST, PATCH,
+  DELETE and child rows (`_action: Delete`) worked on all three on Bela (2026-12-04). Until import is built for a part, `import` shows the differences and
+  where to change them by hand, and sends nothing. The parts get `manage-import-<part>` keys
+  when their import writes.

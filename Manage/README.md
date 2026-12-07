@@ -9,6 +9,9 @@ and repeated in the next environment.
 | `maxgroup/` | Security groups: one `<GROUP>.yaml` each with settings, `applicationauth` (app: [options]; a conditional option as optionname + conditionnum), `siteauth`, `locauth`, `securityrestrict`, `limittolerance`, ... | `mdt manage export\|diff\|import maxgroup` |
 | `groupuser/` | Members of security groups: one `<GROUP>.yaml` each with the userids | `mdt manage export\|diff\|import groupuser` |
 | `maxdomain/` | Domains: one `<DOMAINID>.yaml` each with settings and rows (`synonymdomain` for statuses such as WOSTATUS, `alndomain`, `numericdomain`, `numrangedomain`, `maxtabledomain`, `maxdomvalcond`) | `mdt manage export\|diff\|import maxdomain` |
+| `maxintobject/` | Object structures: one `<OS>.yaml` each with settings, `maxintobjdetail` (objects by `hierarchypath`) with `maxintobjcols` and `maxintobjalias`, `maxintobjapp` | `mdt manage export\|diff maxintobject` (import lists what to change by hand) |
+| `oslcquery/` | Query definitions of object structures (Object Structures > Query Definition): one `<OS>.yaml` each with its `oslcquery` rows; the saved-query names of REST and Mobile datasources | `mdt manage export\|diff oslcquery` (import lists what to change by hand) |
+| `query/` | Saved queries of the applications: one `<APP>.yaml` each with its `query` rows, public and private (`owner`); a query definition of type `appclause` takes its condition from here | `mdt manage export\|diff query` (import lists what to change by hand) |
 | `apps/` | Application Designer exports (`<app>.xml`, lowercase app name) | Application Designer > Export / Import Application Definition |
 | `system/` | Shared presentations (`LIBRARY.xml`, `LOOKUPS.xml`, ...) | Application Designer > Export / Import System XML |
 

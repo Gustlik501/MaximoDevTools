@@ -18,6 +18,9 @@ import * as manageAutoscript from './lib/config/manage-autoscript.mjs';
 import * as manageGroupuser from './lib/config/manage-groupuser.mjs';
 import * as manageMaxdomain from './lib/config/manage-maxdomain.mjs';
 import * as manageMaxgroup from './lib/config/manage-maxgroup.mjs';
+import * as manageMaxintobject from './lib/config/manage-maxintobject.mjs';
+import * as manageOslcquery from './lib/config/manage-oslcquery.mjs';
+import * as manageQuery from './lib/config/manage-query.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
@@ -577,7 +580,11 @@ const MANAGE = {
   autoscript: {export: manageAutoscript.exportScripts, diff: manageAutoscript.diffScripts, import: manageAutoscript.importScripts},
   maxgroup: {export: manageMaxgroup.exportMaxgroup, diff: manageMaxgroup.diffMaxgroup, import: manageMaxgroup.importMaxgroup, keepCase: true},
   groupuser: {export: manageGroupuser.exportGroupuser, diff: manageGroupuser.diffGroupuser, import: manageGroupuser.importGroupuser, keepCase: true},
-  maxdomain: {export: manageMaxdomain.exportMaxdomain, diff: manageMaxdomain.diffMaxdomain, import: manageMaxdomain.importMaxdomain}
+  maxdomain: {export: manageMaxdomain.exportMaxdomain, diff: manageMaxdomain.diffMaxdomain, import: manageMaxdomain.importMaxdomain},
+  // export and diff; their import shows the differences and where to change them by hand
+  maxintobject: {export: manageMaxintobject.exportMaxintobject, diff: manageMaxintobject.diffMaxintobject, import: manageMaxintobject.importMaxintobject},
+  oslcquery: {export: manageOslcquery.exportOslcquery, diff: manageOslcquery.diffOslcquery, import: manageOslcquery.importOslcquery},
+  query: {export: manageQuery.exportQuery, diff: manageQuery.diffQuery, import: manageQuery.importQuery}
 };
 const RENAMED_PARTS = {scripts: 'autoscript'};
 
@@ -670,7 +677,7 @@ namespaces
   device    the connected Android device: status, adb, ui, tap, type, key, scroll, wait, state,
             eval, console, screenshot, logcat
   manage    Maximo Manage configuration (Manage/): export | diff | import <part>
-            parts: autoscript, maxgroup, groupuser, maxdomain
+            parts: autoscript, maxgroup, groupuser, maxdomain, maxintobject, oslcquery, query
   rest      Maximo REST with a target's API key: mdt rest GET|POST|PATCH|DELETE <path>
 
 general
@@ -685,6 +692,8 @@ project layout
   Manage/autoscript/<NAME>.py|js + <NAME>.yaml               automation scripts: source / fields and launch points
   Manage/maxgroup/<GROUP>.yaml  Manage/groupuser/<GROUP>.yaml  security groups: rights and settings / members
   Manage/maxdomain/<DOMAINID>.yaml                             domains: statuses, value lists, table domains
+  Manage/maxintobject/<OS>.yaml  Manage/oslcquery/<OS>.yaml  object structures / their query definitions
+  Manage/query/<APP>.yaml                                      saved queries of the applications
 `,
   mobile: `mdt mobile: Maximo Mobile apps and framework   (Mobile/Framework, Mobile/Apps)
 
@@ -749,6 +758,17 @@ parts (named after Maximo's tables)
   maxdomain   domains: Manage/maxdomain/<DOMAINID>.yaml (synonymdomain, alndomain, numericdomain,
               numrangedomain, maxtabledomain/crossoverdomain, maxdomvalcond). Without NAMEs: the domains that
               have a file here; --all: every domain.
+  maxintobject  object structures: Manage/maxintobject/<OS>.yaml (settings, maxintobjdetail with maxintobjcols
+              and maxintobjalias, maxintobjapp). Without NAMEs: every object structure.
+  oslcquery   query definitions of object structures (the saved-query names of REST and Mobile datasources):
+              Manage/oslcquery/<OS>.yaml (oslcquery rows by clausename). Without NAMEs: every object structure
+              that has one.
+  query       saved queries of the applications: Manage/query/<APP>.yaml (query rows by clausename and owner,
+              public and private). A query definition of type appclause takes its condition from here.
+              Without NAMEs: every application that has one.
+              maxintobject, oslcquery and query: export and diff only. Their import shows the differences and
+              where to change them by hand, and sends nothing (not built yet). REST writes to them need INSERT,
+              SAVE and DELETE on MXINTOBJECT, MXAPIOSLCQUERY and MXAPIQUERY for the API key's user.
 
   --via device|local [--serial S]: as for mdt rest. Policy: rest (reading Maximo), manage (writing Manage/),
   manage-import or manage-import-<part>, and rest (writing to Maximo: both must allow it).

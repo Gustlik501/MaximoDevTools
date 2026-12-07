@@ -1,5 +1,6 @@
 // Shared plumbing of the Manage parts (manage-*.mjs), and the engine of the parts that keep
-// one YAML file per Maximo record (maxgroup, groupuser, maxdomain).
+// one YAML file per Maximo record (maxgroup, groupuser, maxdomain, maxintobject) or per group
+// of rows (oslcquery: per object structure, query: per application).
 //
 //   export: Maximo -> Manage/<part>/<ID>.yaml, and a drift baseline in .mdt/manage/<target>/
 //           (<part>.json: sha256 of each exported file, base/<part>/: copies of them)
@@ -75,6 +76,67 @@ export async function fetchByIds(s, ids, key, query, what) {
     all.push(...(await fetchAll(s, query(`${key} in [${chunk.map(n => JSON.stringify(String(n))).join(',')}]`), what)));
   }
   return all;
+}
+
+/**
+ * as fetchByIds, for object structures where Maximo fails on some records (HTTP 500 on
+ * MXINTOBJECT DMEXPGROUP on Bela): a chunk Maximo answers with an HTTP error is fetched id by
+ * id, and the ids it still fails on are skipped with a warning (their files stay as they are).
+ * Errors without an HTTP status (no connection, the device relay) still stop.
+ */
+export async function fetchByIdsSkipping(s, ids, key, query, what) {
+  const httpError = e => /: HTTP \d{3}/.test(String(e?.message));
+  const all = [];
+  for (let i = 0; i < ids.length; i += BY_ID_MAX) {
+    const chunk = ids.slice(i, i + BY_ID_MAX);
+    try {
+      all.push(...(await fetchByIds(s, chunk, key, query, what)));
+    } catch (e) {
+      if (!httpError(e)) throw e;
+      for (const id of chunk) {
+        try {
+          all.push(...(await fetchByIds(s, [id], key, query, what)));
+        } catch (e1) {
+          if (!httpError(e1)) throw e1;
+          warn(`${id}: skipped, Maximo can't return it (${String(e1.message).replace(/^.*?: (HTTP \d{3})/, '$1')})`);
+        }
+      }
+    }
+  }
+  return all;
+}
+
+/** the distinct values of one field over a whole object structure (the ids of a part whose file holds rows) */
+export async function distinctIds(s, os, key, what) {
+  const rows = await fetchAll(s, `${os}?oslc.select=${key}&oslc.pageSize=${PAGE * 4}`, what);
+  return [...new Set(rows.map(r => r[key]).filter(v => !blank(v)).map(String))].sort();
+}
+
+/** rows as one record per value of `key`: {[key]: value, [child]: [rows]} (a file that holds rows) */
+export function groupRows(rows, key, child) {
+  const out = new Map();
+  for (const r of rows) {
+    const id = String(r[key]);
+    if (!out.has(id)) out.set(id, {[key]: id, [child]: []});
+    out.get(id)[child].push(r);
+  }
+  return [...out.values()];
+}
+
+/**
+ * import of a part that mdt doesn't write to Maximo: what diff shows, and where to make each
+ * change by hand (where(id) -> text). Sends nothing.
+ */
+export function manualImport(diff, {part, why, where}) {
+  return async (s, names = [], opt = {}) => {
+    const res = await diff(s, names, opt);
+    const todo = [...res.changed, ...res.onlyLocal];
+    if (!todo.length) return res;
+    warn(`nothing sent: ${why}`);
+    info(`change it by hand on ${s.target.name}, then check it with mdt manage diff ${part} NAME --target ${s.target.name}:`);
+    for (const id of todo) console.log(`  ${id}: ${where(id)}`);
+    return res;
+  };
 }
 
 // ---------------------------------------------------------------- record -> YAML fields
@@ -356,6 +418,7 @@ export function recordPart(spec) {
     for (const id of list) {
       const srv = server.get(id);
       const loc = local.get(id);
+      if (!srv && !loc) continue; // listed on the server, but its record was skipped (warned) and there is no file
       const srvYaml = srv ? render(srv) : null;
       if (srv && baseline[id] && drifted(baseline, id, srvYaml)) res.drift.push(id);
       if (srv && !loc) {

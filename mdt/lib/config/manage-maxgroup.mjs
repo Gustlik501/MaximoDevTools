@@ -110,6 +110,44 @@ function check(doc, file) {
 
 const show = p => p.replace('\t', ' ');
 
+/**
+ * the prerequisites of every application option, Map "app\toption" -> [options] (SIGOPTION
+ * prerequisite, e.g. INSERT and DELETE need SAVE, "READ, SAVE"). MAXAPPS is the same for every
+ * group, so one group's maxapps is enough (about 3.5 MB on Bela).
+ */
+async function prepare(s, pairs) {
+  const any = pairs.find(p => p.srv)?.srv.groupname;
+  const where = any ? `&oslc.where=groupname=${JSON.stringify(String(any))}` : '';
+  const r = await s.request('GET', `${OS}?oslc.select=maxapps{app,sigoption{optionname,prerequisite}}&oslc.pageSize=1${where}`);
+  const prereq = new Map();
+  for (const a of r.json?.member?.[0]?.maxapps || []) {
+    for (const o of a.sigoption || []) {
+      const list = String(o.prerequisite ?? '').split(',').map(x => x.trim()).filter(Boolean);
+      if (list.length) prereq.set(`${a.app}\t${o.optionname}`, list);
+    }
+  }
+  return {prereq};
+}
+
+/**
+ * the options of one app in an order Maximo accepts: it checks prerequisites option by option, in
+ * the order sent (BMXAA3853E otherwise). A grant goes after the grants of its prerequisites, a
+ * revoke before the revokes of its prerequisites.
+ */
+function inOrder(app, options, prereq, revoke) {
+  const todo = new Set(options);
+  const out = [];
+  const seen = new Set();
+  const visit = o => {
+    if (seen.has(o)) return;
+    seen.add(o);
+    for (const p of prereq?.get(`${app}\t${o}`) || []) if (todo.has(p)) visit(p);
+    out.push(o);
+  };
+  [...todo].sort().forEach(visit);
+  return revoke ? out.reverse() : out;
+}
+
 /** by app: "grant WOTRACK: READ, SAVE" */
 function summary(list, verb) {
   const m = new Map();
@@ -121,7 +159,7 @@ function summary(list, verb) {
 }
 
 /** what import sends for one group */
-function plan(srvRec, doc, {prune}) {
+function plan(srvRec, doc, {prune, ctx}) {
   const srv = srvRec ? toDoc(srvRec) : null;
   const notSent = [];
   const serverOnly = [];
@@ -149,15 +187,20 @@ function plan(srvRec, doc, {prune}) {
     if (!equal(srv?.[x.name] || [], doc[x.name] || [])) notSent.push(`${x.name} differs: MXAPIGROUP can't write it, change it in Security Groups > ${x.tab}`);
   }
 
+  // per app: grants, then revokes, each in prerequisite order
   const byApp = new Map();
   for (const [list, authorized] of [
     [grant, true],
     [revoke, false]
   ]) {
+    const opts = new Map();
     for (const p of list) {
       const [app, optionname] = p.split('\t');
+      opts.set(app, [...(opts.get(app) || []), optionname]);
+    }
+    for (const [app, names] of opts) {
       if (!byApp.has(app)) byApp.set(app, []);
-      byApp.get(app).push({app, optionname, authorized});
+      for (const optionname of inOrder(app, names, ctx?.prereq, !authorized)) byApp.get(app).push({app, optionname, authorized});
     }
   }
   const maxapps = [...byApp.keys()].sort().map(app => ({app, sigoption: byApp.get(app)}));
@@ -182,6 +225,7 @@ const part = recordPart({
   toDoc,
   header,
   check,
+  prepare,
   plan,
   importNote: 'rights go as maxapps.sigoption.authorized (MXAPIGROUP); Maximo may grant or revoke dependent options with them, the re-export shows it'
 });

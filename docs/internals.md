@@ -17,7 +17,7 @@ mdt/lib/comm/          communicators, they move data and know nothing about its 
 mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
                        upgrade, image), manage-autoscript.mjs, manage-common.mjs (the record
                        engine), manage-maxgroup.mjs, manage-groupuser.mjs, manage-maxdomain.mjs,
-                       yaml.mjs
+                       manage-maxintobject.mjs, manage-oslcquery.mjs, manage-query.mjs, yaml.mjs
 mdt/agent/             policy-hook.mjs (Claude Code PreToolUse hook), claude-settings.json
 mdt/container/         scripts that run inside the graphite-configuration container
 ```
@@ -282,7 +282,7 @@ interoperate with IBM's ES5 classes).
   in the same PATCH. `--no-prune` keeps them and lists them. Scripts themselves are never
   deleted. `--dry-run` prints the request body.
 
-## Manage: the record engine, maxgroup, groupuser, maxdomain
+## Manage: the record engine, maxgroup, groupuser, maxdomain, maxintobject, oslcquery, query
 
 - `lib/config/manage-common.mjs`, `recordPart(spec)`: export, diff and import for parts that
   keep one YAML file per record. A part gives its object structure, key field, a cheap id
@@ -335,6 +335,13 @@ interoperate with IBM's ES5 classes).
   MASAPIGROUP (SITEAUTH, SECURITYRESTRICT), MXAPIDATARESTRICTION (SECURITYRESTRICT),
   MXAPICOLLECTAUTH (COLLECTIONAUTH). None holds LOCAUTH or LIMITTOLERANCE. DMMAXGROUP
   (Migration Manager) has most of them, but REST refuses it (BMXAA1283E, usewith MIGRATIONMGR).
+- Maximo checks an option's prerequisite (SIGOPTION `prerequisite`: INSERT and DELETE need SAVE,
+  report options need CREATEREPT, "READ, SAVE", chains) option by option, in the order sent:
+  DELETE before SAVE fails with BMXAA3853E (Bela, 2026-12-03). Import reads the prerequisites once
+  (`prepare`: `maxapps{app,sigoption{optionname,prerequisite}}` of one group, 3.5 MB) and sends
+  per app the grants after their prerequisites and the revokes before them.
+- A user's new rights count only after Maximo reloads the user's cached profile; until then REST
+  answers as before. `GET permission/allowedappoptions?app=<APP>` shows the options in use.
 
 ### groupuser (GROUPUSER through MXAPIGROUP)
 
@@ -363,6 +370,56 @@ interoperate with IBM's ES5 classes).
   `<DOMAINID>|<value>`) and kept in maxdomvalcond, where it is the key.
 - A new domain is one POST with its rows. A domain's type can't change.
 - Descriptions come in the API key user's language (Slovenian on Bela).
+
+### maxintobject, oslcquery, query (object structures and queries)
+
+Three tables, three parts, as Maximo keeps them:
+
+| part | table | read through | file | rows by |
+|---|---|---|---|---|
+| `maxintobject` | MAXINTOBJECT | MXINTOBJECT | `<INTOBJECTNAME>.yaml` | maxintobjdetail: hierarchypath; in it maxintobjcols: name, maxintobjalias: name; maxintobjapp: app |
+| `oslcquery` | OSLCQUERY | MXAPIOSLCQUERY | `<INTOBJECTNAME>.yaml` | clausename |
+| `query` | QUERY | MXAPIQUERY | `<APP>.yaml` | clausename, owner |
+
+- MXINTOBJECT (`oslc.select=*`) returns the object structure with maxintobjdetail (each with
+  maxintobjcols and maxintobjalias) and maxintobjapp. MXAPIINTOBJECT has the settings only.
+  Bela has 806 object structures, 293 of them user-defined; MXAPIWODETAIL is 160 KB of JSON
+  and 1,400 lines of YAML. A detail's maxintobjcols are those of its object, so an object
+  that is in a structure twice (DOCLINKS under WORKORDER and under WOACTIVITY) lists them twice.
+  Rows leave out intobjectname, and maxintobjcols/maxintobjalias also objectname (their detail
+  has it). Numeric ids (maxintobjectid, objectid, ...) are left out.
+- Maximo fails on some object structures: on Bela DMEXPGROUP (HTTP 500, `Cannot read field
+  "parentInfo"`) and MXAPIPREGENEXECLOG (HTTP 404, BMXAA4187E: relationship PREGENTASKNODE
+  missing). `fetchByIdsSkipping` fetches a chunk that fails id by id and skips those ids with a
+  warning; export leaves their files as they are, diff doesn't list them. A full export of Bela
+  (804 object structures, 5.6 MB of YAML) takes about 47 s through the device.
+- OSLCQUERY is not a child of MAXINTOBJECT in any OOTB object structure: the Query Definition
+  dialog of Object Structures shows the rows of one intobjectname. The part reads all rows
+  (`intobjectname in [...]`) and keeps one file per object structure. Bela has 254 rows in 96
+  object structures: 230 osclause (the SQL is in `clause`), 19 appclause (the condition is the
+  saved query `clausename` of the application `app`, part query), 5 method (`method`, a Java
+  method of the object).
+- QUERY: Bela has 956 saved queries, 204 public and 752 private (`ispublic: false`, `owner`).
+  One file per application. Private queries are kept too, so a diff shows a user's saved
+  searches as they change.
+- The ids of oslcquery and query are the distinct intobjectname / app values of the table
+  (`distinctIds`), and fetch groups the rows into one record per id (`groupRows`), so the
+  record engine (export, diff, drift baseline) works unchanged.
+- Import sends nothing (`manualImport`): it runs diff and lists, per changed or new file, where
+  to make the change by hand. REST writes need the rights of the object structures' apps: with
+  READ only, PATCH on MXAPIOSLCQUERY fails with `BMXAA0031E` (read only) and POST on MXAPIQUERY or
+  MXINTOBJECT with `BMXAA0024E` (ADD not allowed). On Bela (2026-12-03), after granting MAXADMIN
+  SAVE on MXAPIOSLCQUERY, MXAPIQUERY and MXINTOBJECT, a PATCH of `description` worked on all
+  three. INSERT and DELETE need SAVE first (SIGOPTION prerequisite), and Maximo uses a user's new
+  rights only after it reloads the user's cached profile (`permission/allowedappoptions?app=X`
+  shows what it uses; on Bela INSERT and DELETE arrived the next day). With all four rights,
+  on Bela (2026-12-04): POST, PATCH and DELETE of a private saved query (the owner becomes the
+  API key's user), of an OSLCQUERY row (its REST key is app/clausename/intobjectname/querytype)
+  and of an object structure, plus adding a maxintobjcols row by PATCH (MERGE) and removing it
+  with `_action: Delete`. DELETE of an object structure deletes it but answers HTTP 400
+  `iface#oslcloaderr` (Maximo reloads the deleted record); a GET then gives 404. Not tested:
+  a saved query for another owner. When import is built, the parts get a `plan()` and a
+  `manage-import-<part>` key (MANAGE_PARTS) like the others.
 
 ## Gotchas
 

@@ -93,7 +93,10 @@ server (UAT or prod data).
 - `Manage/` tracks Maximo Manage configuration (`Manage/README.md`). The parts are named after
   Maximo's tables (`mdt manage export|diff|import <part>`): `autoscript/` (automation
   scripts), `maxgroup/` (security groups), `groupuser/` (their members), `maxdomain/`
-  (domains). Application Designer exports are in `apps/` and `system/`. Edit
+  (domains), `maxintobject/` (object structures), `oslcquery/` (their query definitions, the
+  saved-query names of Mobile datasources) and `query/` (the applications' saved queries; these
+  three are export and diff only: their import sends nothing and lists what to change by hand).
+  Application Designer exports are in `apps/` and `system/`. Edit
   `Manage/CHANGES.md` only when the user asks for it. Before an import: `mdt manage diff
   <part>`, then `import --dry-run`, and name the target. Import makes Maximo match the files,
   so it also removes rows that are only in Maximo (rights, members, domain values, launch
