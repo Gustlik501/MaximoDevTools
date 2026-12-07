@@ -96,16 +96,16 @@ server (UAT or prod data).
   (domains), `persongroup/` (person groups), `persongroupteam/` (their members),
   `crontaskdef/` (cron tasks with instances and parameters),
   `maxintobject/` (object structures), `oslcquery/` (their query definitions, the
-  saved-query names of Mobile datasources) and `query/` (the applications' saved queries; these
-  three are export and diff only: their import sends nothing and lists what to change by hand).
+  saved-query names of Mobile datasources) and `query/` (the applications' saved queries,
+  the users' private ones included).
   Application Designer exports are in `apps/` and `system/`. Edit
   `Manage/CHANGES.md` only when the user asks for it. Before an import: `mdt manage diff
   <part>`, then `import --dry-run`, and name the target. Import makes Maximo match the files,
   so it also removes rows that are only in Maximo (rights, members, domain values, launch
-  points). The dry run lists them; `--no-prune` keeps them. Without a terminal, import needs
-  `--yes`: pass it only when the policy allows the import (under `ask` the user's approval
-  is that yes). Don't use `--force` (it overwrites changes made in Maximo since the export)
-  unless the user said so.
+  points, query definitions, saved queries). The dry run lists them; `--no-prune` keeps them.
+  Without a terminal, import needs `--yes`: pass it only when the policy allows the import
+  (under `ask` the user's approval is that yes). Don't use `--force` (it overwrites changes
+  made in Maximo since the export) unless the user said so.
 - `workspace/` holds the user's local files (specs, test docs, notes). It is git-ignored,
   and agents may read it and write scratch output there.
 - **Never edit OOTB by hand.** It only changes through `mdt mobile ootb framework|app` during a

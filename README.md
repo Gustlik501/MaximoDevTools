@@ -187,8 +187,9 @@ mdt manage import maxgroup MXEL_MOBILE --target uat   # send them, then re-expor
   it, in the API key user's language. Hand-edit a file and import it.
 - Import makes Maximo match the file. It adds and changes what differs, and removes rows
   that exist only in Maximo: rights, members, domain values, script variables and launch
-  points. `--no-prune` keeps those rows and lists them. Records (scripts, groups, domains)
-  are never deleted. Import asks before sending (`--yes` for non-interactive callers).
+  points, query definitions, saved queries. `--no-prune` keeps those rows and lists them.
+  Records (scripts, groups, domains, object structures) are never deleted. Import asks
+  before sending (`--yes` for non-interactive callers).
   A target with `"readOnly": true` refuses imports.
 - Export also writes a drift baseline to `.mdt/manage/<target>/` (local only). `diff`
   reports records changed in Maximo after the last export, and `import` stops for them
@@ -208,14 +209,20 @@ mdt manage import maxgroup MXEL_MOBILE --target uat   # send them, then re-expor
   `Password`, ...) are neither exported nor sent. `active`, `schedule` and `runasuserid` are
   in the file like every other field: check them before importing a file that came from
   another environment.
-- `maxintobject`, `oslcquery` and `query` have `export` and `diff`. Their `import` sends
-  nothing: it shows the differences and where to change them by hand (Object Structures,
-  Query Definition, the application's queries): their import is not built yet. REST writes
-  to these tables need INSERT, SAVE and DELETE on the object structures MXINTOBJECT,
-  MXAPIOSLCQUERY and MXAPIQUERY (Security Groups) for the API key's user; with only READ,
-  Maximo answers BMXAA0031E (read only) or BMXAA0024E (ADD not allowed). A query definition of type
-  `appclause` takes its condition from a saved query in `query/<APP>.yaml`. Private saved
-  queries (`ispublic: false`) change whenever their owner saves a search.
+- `oslcquery` and `query` files hold rows that are Maximo records of their own. Import sends
+  a request per row: POST for a new row, PATCH with the changed fields, DELETE for a row that
+  is only in Maximo (`--no-prune` keeps it). A query definition of type `appclause` takes its
+  condition from a saved query in `query/<APP>.yaml`. Private saved queries
+  (`ispublic: false`) change whenever their owner saves a search: such a file then stops as
+  changed in Maximo, and the rows that are only in Maximo stay until the next export.
+  Maximo lets only a saved query's owner delete it (BMXAA3897E): import deletes the queries
+  of the API key's user and reports the others.
+- `maxintobject` import sends the changed settings and the added, changed and removed rows
+  (objects, their attribute rows and aliases, applications) in one request. An object
+  structure itself is never deleted.
+- REST writes to these three tables need INSERT, SAVE and DELETE on the object structures
+  MXINTOBJECT, MXAPIOSLCQUERY and MXAPIQUERY (Security Groups) for the API key's user; with
+  only READ, Maximo answers BMXAA0031E (read only) or BMXAA0024E (ADD not allowed).
 
 ## Maximo data over REST
 
@@ -262,7 +269,7 @@ environment; configuration parts are folders in git.
 | `mobile-publish` | never / **ask** | `mdt mobile upload`/`publish`, image pushes (was `uploads`) |
 | `manage` | read-only / ask / **auto** | edits under `Manage/`, `mdt manage export` |
 | `manage-import` | never / **ask** / auto | writing any Manage part to a server |
-| `manage-import-<part>` | never / ask / auto, unset | overrides `manage-import` for one part (`manage-import-autoscript`, `-maxgroup`, `-groupuser`, `-maxdomain`, `-persongroup`, `-persongroupteam`, `-crontaskdef`; `manage-import-scripts` is read as `manage-import-autoscript`) |
+| `manage-import-<part>` | never / ask / auto, unset | overrides `manage-import` for one part (`manage-import-autoscript`, `-maxgroup`, `-groupuser`, `-maxdomain`, `-persongroup`, `-persongroupteam`, `-crontaskdef`, `-maxintobject`, `-oslcquery`, `-query`; `manage-import-scripts` is read as `manage-import-autoscript`) |
 
 Writing to a server needs both keys: `mdt manage import` follows `manage-import[-<part>]`
 **and** `rest` (`ask` or `auto`), and the stricter one decides. Exporting and diffing need

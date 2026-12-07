@@ -13,7 +13,7 @@ export const POLICY_FILES = [path.join(ROOT, 'AGENTS.md'), path.join(ROOT, 'AGEN
 
 // Manage parts with their own import override key manage-import-<part>, named after Maximo's
 // tables. A new part is one entry here.
-export const MANAGE_PARTS = ['autoscript', 'maxgroup', 'groupuser', 'maxdomain', 'persongroup', 'persongroupteam', 'crontaskdef'];
+export const MANAGE_PARTS = ['autoscript', 'maxgroup', 'groupuser', 'maxdomain', 'persongroup', 'persongroupteam', 'crontaskdef', 'maxintobject', 'oslcquery', 'query'];
 
 const IMPORT_LEVELS = ['never', 'ask', 'auto'];
 

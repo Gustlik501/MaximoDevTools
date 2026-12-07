@@ -1,6 +1,7 @@
 // Shared plumbing of the Manage parts (manage-*.mjs), and the engine of the parts that keep
-// one YAML file per Maximo record (maxgroup, groupuser, maxdomain, maxintobject) or per group
-// of rows (oslcquery: per object structure, query: per application).
+// one YAML file per Maximo record (maxgroup, groupuser, maxdomain, maxintobject, ...) or per
+// group of rows that are records of their own (oslcquery: per object structure, query: per
+// application).
 //
 //   export: Maximo -> Manage/<part>/<ID>.yaml, and a drift baseline in .mdt/manage/<target>/
 //           (<part>.json: sha256 of each exported file, base/<part>/: copies of them)
@@ -8,8 +9,9 @@
 //           drift: a record whose rendering differs from what was exported last
 //   import: local files -> Maximo, so that Maximo holds what the file says: the part's plan()
 //           adds, changes and (unless --no-prune) removes child rows. Records themselves are
-//           never deleted. Stops for records changed in Maximo since the last export
-//           (--force overrides). Re-exports what it sent.
+//           never deleted (a file's record; the rows of oslcquery and query are). Stops for
+//           records changed in Maximo since the last export (--force overrides). Re-exports
+//           what it sent.
 import fs from 'node:fs';
 import path from 'node:path';
 import {P, c, confirm, fail, git, info, ok, rel, sha256, warn} from '../util.mjs';
@@ -123,22 +125,6 @@ export function groupRows(rows, key, child) {
   return [...out.values()];
 }
 
-/**
- * import of a part that mdt doesn't write to Maximo: what diff shows, and where to make each
- * change by hand (where(id) -> text). Sends nothing.
- */
-export function manualImport(diff, {part, why, where}) {
-  return async (s, names = [], opt = {}) => {
-    const res = await diff(s, names, opt);
-    const todo = [...res.changed, ...res.onlyLocal];
-    if (!todo.length) return res;
-    warn(`nothing sent: ${why}`);
-    info(`change it by hand on ${s.target.name}, then check it with mdt manage diff ${part} NAME --target ${s.target.name}:`);
-    for (const id of todo) console.log(`  ${id}: ${where(id)}`);
-    return res;
-  };
-}
-
 // ---------------------------------------------------------------- record -> YAML fields
 
 const PLUMBING = new Set(['href', 'localref', '_rowstamp']);
@@ -223,11 +209,14 @@ const plainItem = (x, drop = []) => Object.fromEntries(Object.entries(x).filter(
  * (what[]), and the rows only in Maximo that are kept (serverOnly[]).
  * required: key fields a row must have (default: the key without orgid/siteid, which are
  * empty for global rows). fields: the fields compared (default: all of both sides).
- * nested: {yamlKey: {json, key, required}} rows one level down.
+ * also: fields sent with the key of a changed or removed row (Maximo's own key has them).
+ * ignore: fields that are neither compared nor sent (Maximo sets them).
+ * nested: {yamlKey: {json, key, required, also, ignore}} rows one level down.
  */
-export function childChanges(srvList, locList, {key, required, fields, kind, prune = false, nested = {}}) {
+export function childChanges(srvList, locList, {key, required, fields, kind, prune = false, nested = {}, also = [], ignore = []}) {
   const srvBy = new Map((srvList || []).map(x => [keyOf(x, key), x]));
   required ||= key.filter(k => k !== 'orgid' && k !== 'siteid');
+  const ident = (x, s) => plainItem(Object.fromEntries([...key, ...also].map(k => [k, blank(x?.[k]) ? s?.[k] : x[k]])));
   const seen = new Set();
   const bodies = [];
   const what = [];
@@ -247,25 +236,76 @@ export function childChanges(srvList, locList, {key, required, fields, kind, pru
       serverOnly.push(...r.serverOnly);
     }
     if (!s) {
-      bodies.push({...plainItem(x, Object.keys(nested)), ...sub});
+      bodies.push({...plainItem(x, [...Object.keys(nested), ...ignore]), ...sub});
       what.push(`${kind} ${keyText(x, key)} (new)`);
       continue;
     }
-    const compared = (fields || [...new Set([...Object.keys(s), ...Object.keys(x)])]).filter(f => !key.includes(f) && !(f in nested));
+    const compared = (fields || [...new Set([...Object.keys(s), ...Object.keys(x)])]).filter(f => !key.includes(f) && !(f in nested) && !ignore.includes(f));
     const out = fieldChanges(s, x, compared);
     if (Object.keys(out).length || Object.keys(sub).length) {
-      bodies.push({...plainItem(Object.fromEntries(key.map(k => [k, x[k]]))), ...out, ...sub});
+      bodies.push({...ident(x, s), ...out, ...sub});
       if (Object.keys(out).length) what.push(`${kind} ${keyText(x, key)}: ${Object.keys(out).join(', ')}`);
     }
   }
   for (const [id, s] of srvBy) {
     if (seen.has(id)) continue;
     if (prune) {
-      bodies.push({...plainItem(Object.fromEntries(key.map(k => [k, s[k]]))), _action: 'Delete'});
+      bodies.push({...ident(s), _action: 'Delete'});
       what.push(`${kind} ${keyText(s, key)} (remove)`);
     } else serverOnly.push(`${kind} ${keyText(s, key)}`);
   }
   return {bodies, what, serverOnly};
+}
+
+/**
+ * rows that are Maximo records of their own (a file holds the rows of one object structure or
+ * application): the requests that make Maximo hold the file's rows. New rows are POSTed to
+ * `os` with `parent` (the file's key) and all their fields, changed rows PATCHed with the
+ * changed fields, rows only in Maximo DELETEd when prune is set.
+ * srvRows: REST records (href). locRows: the file's rows. item(record) -> the row as a file
+ * shows it. key, required, ignore, kind: as for childChanges. Rows that are only in Maximo
+ * and are not removed although prune is set are reported in notSent[]: all of them when
+ * `hold` gives a reason (the file drifted), and those locked(record) gives a reason for
+ * (Maximo won't delete that row).
+ */
+export function rowRequests(srvRows, locRows, {os, parent = {}, key, required = key, ignore = [], kind, prune = false, item, hold = null, locked = () => null}) {
+  const srvBy = new Map((srvRows || []).map(r => [keyOf(r, key), r]));
+  const seen = new Set();
+  const requests = [];
+  const removals = [];
+  const what = [];
+  const serverOnly = [];
+  const notSent = [];
+  for (const x of locRows || []) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) fail(`${kind}: a list item that is not a mapping`);
+    if (required.some(k => blank(x[k]))) fail(`${kind}: a row without ${required.join(', ')}`);
+    const id = keyOf(x, key);
+    if (seen.has(id)) fail(`${kind} ${keyText(x, key)}: twice in the file`);
+    seen.add(id);
+    const raw = srvBy.get(id);
+    if (!raw) {
+      requests.push({method: 'POST', path: os, data: {...parent, ...plainItem(x, ignore)}});
+      what.push(`${kind} ${keyText(x, key)} (new)`);
+      continue;
+    }
+    const s = item(raw);
+    const compared = [...new Set([...Object.keys(s), ...Object.keys(x)])].filter(f => !key.includes(f) && !ignore.includes(f));
+    const out = fieldChanges(s, x, compared);
+    if (!Object.keys(out).length) continue;
+    requests.push({method: 'PATCH', path: pathOf(raw.href), data: out});
+    what.push(`${kind} ${keyText(x, key)}: ${Object.keys(out).join(', ')}`);
+  }
+  for (const [id, raw] of srvBy) {
+    if (seen.has(id)) continue;
+    const why = prune ? hold || locked(raw) : null;
+    if (why) notSent.push(`${kind} ${keyText(raw, key)} is not in the file, but ${why}`);
+    else if (prune) {
+      removals.push({method: 'DELETE', path: pathOf(raw.href)});
+      what.push(`${kind} ${keyText(raw, key)} (remove)`);
+    } else serverOnly.push(`${kind} ${keyText(raw, key)}`);
+  }
+  // removals last: when an earlier request fails, nothing was deleted yet
+  return {requests: [...requests, ...removals], what, serverOnly, notSent};
 }
 
 // ---------------------------------------------------------------- names
@@ -309,10 +349,14 @@ export function matchNames(names, ids) {
  *   prepare(s, [{doc, srv}]) -> ctx,    // optional, import only: what plan() needs besides the record
  *   fresh(record) -> bool,              // optional: a record with nothing an import could overwrite (no
  *                                       // rows yet): import sends to it without an export baseline
- *   plan(srvRecord|null, doc, {prune, ctx}) -> {kind, what[], notSent[], serverOnly[], requests[]}
+ *   plan(srvRecord|null, doc, {prune, ctx, drift}) -> {kind, what[], notSent[], serverOnly[], requests[]}
+ *                                       // drift: the record changed in Maximo after the last export
+ *                                       // (the import goes on only with --force)
  *                                       // requests: {method, path, data}; path null = the record
- *                                       // that the POST before it created
+ *                                       // that the POST before it created; a DELETE has no data
  *   importNote,                         // shown before sending
+ *   rows,                               // optional: a file holds rows that are records of their own
+ *                                       // ('query definition'); the wording of import follows it
  * }
  */
 export function recordPart(spec) {
@@ -380,9 +424,15 @@ export function recordPart(spec) {
     const t = s.target;
     const local = locals();
     const {ids, unknown, all, serverIds} = await resolve(s, names, opt, local);
-    for (const n of unknown) warn(`${n}: no such ${spec.noun} on ${t.name}`);
+    // a file of rows whose last row an import has just removed: Maximo has nothing under that id now
+    const emptied = opt.sent && spec.rows ? unknown.filter(n => local.has(n)) : [];
+    for (const n of unknown) if (!emptied.includes(n)) warn(`${n}: no such ${spec.noun} on ${t.name}`);
     const server = await fetchMap(s, ids);
     const baseline = readBaseline(t);
+    for (const id of emptied) {
+      delete baseline[id];
+      fs.rmSync(baseCopy(t, id), {force: true});
+    }
     const changed = [];
     for (const id of [...server.keys()].sort()) {
       const yaml = render(server.get(id));
@@ -402,7 +452,7 @@ export function recordPart(spec) {
       }
       info(`baseline for drift checks: ${rel(baseJson(t))}`);
     }
-    return {server, changed};
+    return {server, changed, emptied};
   }
 
   const diffOf = (t, id, srvYaml, loc) =>
@@ -461,18 +511,18 @@ export function recordPart(spec) {
     for (const id of m.ids.sort()) {
       const loc = local.get(id);
       const srv = srvOf(id);
-      const p = spec.plan(srv || null, loc.doc, {prune, ctx});
       const sid = srv ? String(srv[spec.key]) : id;
-      for (const x of p.serverOnly || []) warn(`${id}: ${x} exists on ${t.name} only (kept: --no-prune)`);
+      const srvYaml = srv ? render(srv) : null;
+      // a record another part has just created (a new group without members) was never exported
+      const drift = !!srv && drifted(baseline, sid, srvYaml) && !(!baseline[sid] && spec.fresh?.(srv));
+      const p = spec.plan(srv || null, loc.doc, {prune, ctx, drift});
+      for (const x of p.serverOnly || []) warn(`${id}: ${x} exists on ${t.name} only (kept${prune ? '' : ': --no-prune'})`);
       for (const x of p.notSent || []) warn(`${id}: not sent: ${x}`);
       if (!p.what.length) {
         same++;
         continue;
       }
-      const srvYaml = srv ? render(srv) : null;
       const d = diffOf(t, id, srvYaml, loc);
-      // a record another part has just created (a new group without members) was never exported
-      const drift = srv && drifted(baseline, sid, srvYaml) && !(!baseline[sid] && spec.fresh?.(srv));
       if (drift && !opt.force) {
         stopped.push(id);
         const why = baseline[sid] ? 'changed in Maximo after the last export' : `no export baseline for ${t.name}`;
@@ -484,8 +534,9 @@ export function recordPart(spec) {
         }
         continue;
       }
-      console.log(`${c.bold(`${id}: ${p.kind === 'new' ? `new on ${t.name}` : 'changed'}${drift ? ' (--force)' : ''}: ${p.what.join('; ')}`)}\n${d}\n`);
-      if (opt['dry-run']) for (const r of p.requests) console.log(c.dim(`  would send: ${r.method} ${r.path ?? '<href of the new record>'} ${JSON.stringify(r.data)}`));
+      const state = p.kind !== 'new' ? 'changed' : spec.rows ? `no ${spec.rows} on ${t.name} yet` : `new on ${t.name}`;
+      console.log(`${c.bold(`${id}: ${state}${drift ? ' (--force)' : ''}: ${p.what.join('; ')}`)}\n${d}\n`);
+      if (opt['dry-run']) for (const r of p.requests) console.log(c.dim(`  would send: ${r.method} ${r.path ?? '<href of the new record>'}${r.data === undefined ? '' : ` ${JSON.stringify(r.data)}`}`));
       plan.push({id: sid, ...p});
     }
     const summary = `${plan.filter(p => p.kind === 'new').length} new, ${plan.filter(p => p.kind !== 'new').length} changed, ${same} unchanged${stopped.length ? `, ${stopped.length} stopped` : ''} (target ${t.name}${prune ? '' : ', --no-prune'})`;
@@ -499,18 +550,30 @@ export function recordPart(spec) {
     info(summary);
     if (spec.importNote) info(spec.importNote);
     if (!opt.yes) await confirm(`Send ${plan.length} ${spec.noun}(s) to ${t.name}? [y/N]`);
+    const done = [];
     for (const p of plan) {
       let created = null;
-      for (const r of p.requests) {
-        const target = r.path ?? created;
-        if (!target) fail(`${p.id}: created on ${t.name}, but its href is unknown: the rest was not sent (${r.method} ${JSON.stringify(r.data)})`);
-        const res = await s.request(r.method, target, {data: r.data});
-        if (r.method === 'POST') created = res.location ? pathOf(res.location) : await hrefOf(s, p.id);
+      let sent = 0;
+      try {
+        for (const r of p.requests) {
+          const target = r.path ?? (created ||= await hrefOf(s, p.id));
+          if (!target) fail(`${p.id}: created on ${t.name}, but its href is unknown: the rest was not sent (${r.method} ${JSON.stringify(r.data)})`);
+          const res = await s.request(r.method, target, {data: r.data});
+          sent++;
+          if (r.method === 'POST') created = res.location ? pathOf(res.location) : null;
+        }
+      } catch (e) {
+        // what went before stays in Maximo: say so, and keep the files and baseline of the finished ones right
+        if (sent) warn(`${p.id}: ${sent} of ${p.requests.length} request(s) were sent before the error, so ${t.name} holds part of the change. See mdt manage diff ${spec.part} ${p.id} --target ${t.name}; import --force sends the rest.`);
+        if (done.length) await exportPart(s, done, {quiet: true, sent: true}).catch(() => {});
+        throw e;
       }
-      ok(`${p.id}: ${p.kind === 'new' ? 'created' : 'updated'} on ${t.name}`);
+      done.push(p.id);
+      ok(`${p.id}: ${spec.rows ? `${sent} request(s) sent to` : p.kind === 'new' ? 'created on' : 'updated on'} ${t.name}`);
     }
-    await exportPart(s, plan.map(p => p.id), {quiet: true});
-    ok(`re-exported ${plan.length} ${spec.noun}(s): files and baseline match ${t.name}`);
+    const {emptied} = await exportPart(s, done, {quiet: true, sent: true});
+    if (done.length > emptied.length) ok(`re-exported ${done.length - emptied.length} ${spec.noun}(s): files and baseline match ${t.name}`);
+    for (const id of emptied) info(`${id}: no ${spec.rows} left on ${t.name}: ${rel(local.get(id)?.file || fileOf(id))} holds none and can be deleted`);
     if (stopped.length) fail(stopMsg());
     return {plan, stopped};
   }

@@ -587,7 +587,6 @@ const MANAGE = {
   persongroup: {export: managePersongroup.exportPersongroup, diff: managePersongroup.diffPersongroup, import: managePersongroup.importPersongroup},
   persongroupteam: {export: managePersongroupteam.exportPersongroupteam, diff: managePersongroupteam.diffPersongroupteam, import: managePersongroupteam.importPersongroupteam},
   crontaskdef: {export: manageCrontaskdef.exportCrontaskdef, diff: manageCrontaskdef.diffCrontaskdef, import: manageCrontaskdef.importCrontaskdef, keepCase: true},
-  // export and diff; their import shows the differences and where to change them by hand
   maxintobject: {export: manageMaxintobject.exportMaxintobject, diff: manageMaxintobject.diffMaxintobject, import: manageMaxintobject.importMaxintobject},
   oslcquery: {export: manageOslcquery.exportOslcquery, diff: manageOslcquery.diffOslcquery, import: manageOslcquery.importOslcquery},
   query: {export: manageQuery.exportQuery, diff: manageQuery.diffQuery, import: manageQuery.importQuery}
@@ -776,16 +775,19 @@ parts (named after Maximo's tables)
               removes instances and sets parameter values; Maximo creates the parameter rows itself. The
               values of password-like parameters are neither exported nor sent.
   maxintobject  object structures: Manage/maxintobject/<OS>.yaml (settings, maxintobjdetail with maxintobjcols
-              and maxintobjalias, maxintobjapp). Without NAMEs: every object structure.
+              and maxintobjalias, maxintobjapp). Without NAMEs: every object structure. Import sends the
+              changed settings and rows in one request; an object structure is never deleted.
   oslcquery   query definitions of object structures (the saved-query names of REST and Mobile datasources):
               Manage/oslcquery/<OS>.yaml (oslcquery rows by clausename). Without NAMEs: every object structure
-              that has one.
+              that has one. Import sends a request per row: POST a new one, PATCH a changed one, DELETE one
+              that is only in Maximo (unless --no-prune).
   query       saved queries of the applications: Manage/query/<APP>.yaml (query rows by clausename and owner,
               public and private). A query definition of type appclause takes its condition from here.
-              Without NAMEs: every application that has one.
-              maxintobject, oslcquery and query: export and diff only. Their import shows the differences and
-              where to change them by hand, and sends nothing (not built yet). REST writes to them need INSERT,
-              SAVE and DELETE on MXINTOBJECT, MXAPIOSLCQUERY and MXAPIQUERY for the API key's user.
+              Without NAMEs: every application that has one. Import as for oslcquery; a file that a user's
+              new search has changed in Maximo since the export stops as drift. Maximo lets only a query's
+              owner delete it: import deletes the API key user's own and reports the others.
+              REST writes to these three need INSERT, SAVE and DELETE on MXINTOBJECT, MXAPIOSLCQUERY and
+              MXAPIQUERY for the API key's user.
 
   --via device|local [--serial S]: as for mdt rest. Policy: rest (reading Maximo), manage (writing Manage/),
   manage-import or manage-import-<part>, and rest (writing to Maximo: both must allow it).

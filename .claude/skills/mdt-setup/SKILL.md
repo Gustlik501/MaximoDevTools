@@ -35,7 +35,7 @@ IBM code; a project repo does, so it must be private.
    `export persongroup`, `export persongroupteam` and `export crontaskdef` the person groups, their
    members and the cron tasks;
    `export maxintobject`, `export oslcquery` and `export query` the object structures, their query
-   definitions and the saved queries (export and diff only).
+   definitions and the saved queries.
 5. `mdt status`, then `mdt mobile diff` (what's customized vs OOTB) and `mdt mobile build <app>`.
 6. Suggest the first commit: `git add -A && git commit -m "Baseline ..."`, then
    `git tag ootb-<version>`. Upgrades use OOTB at the last commit as their merge base,

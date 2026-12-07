@@ -429,9 +429,15 @@ Three tables, three parts, as Maximo keeps them:
 
 | part | table | read through | file | rows by |
 |---|---|---|---|---|
-| `maxintobject` | MAXINTOBJECT | MXINTOBJECT | `<INTOBJECTNAME>.yaml` | maxintobjdetail: hierarchypath; in it maxintobjcols: name, maxintobjalias: name; maxintobjapp: app |
-| `oslcquery` | OSLCQUERY | MXAPIOSLCQUERY | `<INTOBJECTNAME>.yaml` | clausename |
+| `maxintobject` | MAXINTOBJECT | MXINTOBJECT | `<INTOBJECTNAME>.yaml` | maxintobjdetail: hierarchypath; in it maxintobjcols: name, intobjfldtype, maxintobjalias: name; maxintobjapp: app, usewith |
+| `oslcquery` | OSLCQUERY | MXAPIOSLCQUERY | `<INTOBJECTNAME>.yaml` | clausename, querytype, app |
 | `query` | QUERY | MXAPIQUERY | `<APP>.yaml` | clausename, owner |
+
+"Rows by" is what import matches a file's row to Maximo's by. Maximo's own keys
+(MAXATTRIBUTE.PRIMARYKEYCOLSEQ): OSLCQUERY intobjectname, app, querytype, clausename; QUERY app,
+owner, clausename; MAXINTOBJDETAIL intobjectname, objectid; MAXINTOBJCOLS intobjectname,
+objectname, name, intobjfldtype; MAXINTOBJALIAS maxintobjaliasid; MAXINTOBJAPP app,
+intobjectname, usewith.
 
 - MXINTOBJECT (`oslc.select=*`) returns the object structure with maxintobjdetail (each with
   maxintobjcols and maxintobjalias) and maxintobjapp. MXAPIINTOBJECT has the settings only.
@@ -457,21 +463,70 @@ Three tables, three parts, as Maximo keeps them:
 - The ids of oslcquery and query are the distinct intobjectname / app values of the table
   (`distinctIds`), and fetch groups the rows into one record per id (`groupRows`), so the
   record engine (export, diff, drift baseline) works unchanged.
-- Import sends nothing (`manualImport`): it runs diff and lists, per changed or new file, where
-  to make the change by hand. REST writes need the rights of the object structures' apps: with
-  READ only, PATCH on MXAPIOSLCQUERY fails with `BMXAA0031E` (read only) and POST on MXAPIQUERY or
-  MXINTOBJECT with `BMXAA0024E` (ADD not allowed). On Bela (2026-12-03), after granting MAXADMIN
-  SAVE on MXAPIOSLCQUERY, MXAPIQUERY and MXINTOBJECT, a PATCH of `description` worked on all
-  three. INSERT and DELETE need SAVE first (SIGOPTION prerequisite), and Maximo uses a user's new
-  rights only after it reloads the user's cached profile (`permission/allowedappoptions?app=X`
-  shows what it uses; on Bela INSERT and DELETE arrived the next day). With all four rights,
-  on Bela (2026-12-04): POST, PATCH and DELETE of a private saved query (the owner becomes the
-  API key's user), of an OSLCQUERY row (its REST key is app/clausename/intobjectname/querytype)
-  and of an object structure, plus adding a maxintobjcols row by PATCH (MERGE) and removing it
-  with `_action: Delete`. DELETE of an object structure deletes it but answers HTTP 400
-  `iface#oslcloaderr` (Maximo reloads the deleted record); a GET then gives 404. Not tested:
-  a saved query for another owner. When import is built, the parts get a `plan()` and a
-  `manage-import-<part>` key (MANAGE_PARTS) like the others.
+- REST writes need the rights of the object structures' apps: with READ only, PATCH on
+  MXAPIOSLCQUERY fails with `BMXAA0031E` (read only) and POST on MXAPIQUERY or MXINTOBJECT with
+  `BMXAA0024E` (ADD not allowed). On Bela (2026-12-03), after granting MAXADMIN SAVE on
+  MXAPIOSLCQUERY, MXAPIQUERY and MXINTOBJECT, a PATCH of `description` worked on all three.
+  INSERT and DELETE need SAVE first (SIGOPTION prerequisite), and Maximo uses a user's new
+  rights only after the sessions of the group's users have ended
+  (`permission/allowedappoptions?app=X` shows what it uses; on Bela INSERT and DELETE arrived
+  the next day). With all four rights, on Bela (2026-12-04) with raw requests: POST, PATCH and
+  DELETE of a private saved query (without `owner` it becomes the API key's user), of an
+  OSLCQUERY row and of an object structure, plus adding a maxintobjcols row by PATCH (MERGE)
+  and removing it with `_action: Delete`. DELETE of an object structure deletes it but answers
+  HTTP 400 `iface#oslcloaderr` (Maximo reloads the deleted record); a GET then gives 404.
+- Import of `oslcquery` and `query` (`rowRequests` in manage-common.mjs): a file's rows are
+  Maximo records of their own, so the plan is a request per row: POST to the object structure
+  with the file's key (`intobjectname` / `app`) and the row's fields, PATCH the row's href with
+  the changed fields (a field removed from the file is sent as `''`), DELETE the href of a row
+  that is only in Maximo. Removals go last, so nothing is deleted when an earlier request
+  fails. A row whose `querytype` or `app` (oslcquery) or `owner` (query) changes is another
+  record: it is added and the old one removed. When the file has drifted (its rows changed in
+  Maximo after the last export), rows that are only in Maximo are not deleted, with or without
+  `--force`: they may be a user's new search or someone's new query definition. Import says so
+  per row; export, remove the row from the file again and import. When the last row of a file
+  is removed, Maximo has nothing left under that id: import drops its baseline entry and says
+  the file can be deleted.
+- `oslcquery` import on Bela (2026-12-07, a test row MDTTEST on MXEL-PERGRP, removed again):
+  POST of a first row (an `owner` in the file is kept; without one Maximo sets the API key's
+  user), PATCH of `clause` and `description`, clearing `description`, a second row, DELETE of
+  a row (also one owned by MAXADMIN), `--no-prune` (kept and listed), and removing the last row.
+- `query` import on Bela (2026-12-07, test queries MDTTEST in PERSONGR, removed again): POST
+  for the API key's user and for other owners (MAXADMIN, a person's user id), PATCH of
+  `clause` and `description` (also on another owner's query) and of `ispublic`, DELETE of the
+  API key user's own query, and removing the last row. What Maximo refuses:
+  - DELETE of another owner's query: `BMXAA3897E` (only the creator can delete it). Import
+    asks `whoami` (`prepare`), sends no DELETE for such a row and reports it with where to
+    delete it (the application, Manage Queries, as the owner). A PATCH of `owner` to the API
+    key's user works and makes the row deletable; import doesn't do that on its own.
+  - a second public query with the same name in an application (`ispublic: true` while
+    another owner's public query has that clausename): HTTP 400 `signature#notunique`.
+- Import of `maxintobject`: one PATCH with the changed settings, `maxintobjdetail` rows (new:
+  all fields with their `maxintobjcols` / `maxintobjalias`; changed: `hierarchypath`,
+  `objectname` and Maximo's `objectid` with the changed fields and rows; removed:
+  `_action: Delete`) and `maxintobjapp` rows; a new object structure is one POST with
+  everything. New objects are sent parent first (`parentobjname` and `relation` place them),
+  removed ones last and child first. An alias row is sent with its `maxintobjaliasid`.
+  Neither compared nor sent, because Maximo sets them: `changeby`, `changedate`,
+  `userdefined`, `aliasconflict`, and on objects `relationjoinrequired` and
+  `relationcardinality`.
+- `maxintobject` import on Bela (2026-12-07, a test object structure MDTTEST on ASSET, deleted
+  again with `mdt rest DELETE`): POST of a new one with an object and an excluded attribute;
+  then PATCHes: `description` and `queryonly`, an attribute row added and one removed, a child
+  object (ASSETSPEC, `parentobjname` ASSET, `relation` ASSETSPEC: Maximo sets its
+  `hierarchypath`, `deleteoncreate` and `excludeparentkey`), `excludeparentkey` of the child,
+  an alias added and renamed, a `maxintobjapp` row, and the removal of the child, the alias
+  and the application in one request; `--no-prune` kept and listed them. Maximo numbers
+  `processorder` itself: a 3 sent for the second of two objects came back as 2. Not tested:
+  removing an object that has child objects, and a changed object in a structure that has the
+  same object twice.
+- On Bela on 2026-12-07 every insert failed for a while with `BMXAA4209E` (sequence QUERYSEQ,
+  then OSLCQUERYSEQ, "does not exist"; seen from about 12:15 to 12:22), although the same
+  requests had worked minutes before and worked again at 12:44, when the first two writes took
+  30 s each. A state of that environment, not of the requests.
+- A failed request stops the import of that file: the engine says how many of its requests
+  were sent before the error (Maximo then holds part of the change; `diff` shows it, and
+  `import --force` sends the rest) and re-exports the files that were finished.
 
 ## Gotchas
 

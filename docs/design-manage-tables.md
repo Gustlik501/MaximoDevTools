@@ -304,9 +304,13 @@ Decided with the user:
   private ones included.
 - Export and diff first. REST writes to all three tables need INSERT, SAVE and DELETE on their
   object structures (with READ only: BMXAA0031E, BMXAA0024E); with all four rights, POST, PATCH,
-  DELETE and child rows (`_action: Delete`) worked on all three on Bela (2026-12-04). Until import is built for a part, `import` shows the differences and
-  where to change them by hand, and sends nothing. The parts get `manage-import-<part>` keys
-  when their import writes.
+  DELETE and child rows (`_action: Delete`) worked on all three on Bela (2026-12-04).
+- Import (2026-12-07, when the user wanted to send a changed query definition and import
+  answered "nothing sent"): a request per row for `oslcquery` and `query`, because their rows
+  are records of their own; one request per object structure for `maxintobject`. A row that is
+  only in Maximo is deleted like every other pruned row (`--no-prune` keeps it), with one
+  exception: after drift (`--force`) such rows stay, since a user's new saved search looks the
+  same as a row removed from the file. The three parts have `manage-import-<part>` keys.
 
 ## Person groups and cron tasks (2026-12-07)
 

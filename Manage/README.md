@@ -12,9 +12,9 @@ and repeated in the next environment.
 | `persongroup/` | Person groups: one `<GROUP>.yaml` each with the group's settings | `mdt manage export\|diff\|import persongroup` |
 | `persongroupteam/` | Members of person groups: one `<GROUP>.yaml` each with its `persongroupteam` rows (`resppartygroup` is the member, `respparty` the member itself or an alternate) | `mdt manage export\|diff\|import persongroupteam` |
 | `crontaskdef/` | Cron tasks: one `<CRONTASK>.yaml` each with its fields, `crontaskinstance` (by `instancename`) and their `crontaskparam` | `mdt manage export\|diff\|import crontaskdef` |
-| `maxintobject/` | Object structures: one `<OS>.yaml` each with settings, `maxintobjdetail` (objects by `hierarchypath`) with `maxintobjcols` and `maxintobjalias`, `maxintobjapp` | `mdt manage export\|diff maxintobject` (import lists what to change by hand) |
-| `oslcquery/` | Query definitions of object structures (Object Structures > Query Definition): one `<OS>.yaml` each with its `oslcquery` rows; the saved-query names of REST and Mobile datasources | `mdt manage export\|diff oslcquery` (import lists what to change by hand) |
-| `query/` | Saved queries of the applications: one `<APP>.yaml` each with its `query` rows, public and private (`owner`); a query definition of type `appclause` takes its condition from here | `mdt manage export\|diff query` (import lists what to change by hand) |
+| `maxintobject/` | Object structures: one `<OS>.yaml` each with settings, `maxintobjdetail` (objects by `hierarchypath`) with `maxintobjcols` and `maxintobjalias`, `maxintobjapp` | `mdt manage export\|diff\|import maxintobject` |
+| `oslcquery/` | Query definitions of object structures (Object Structures > Query Definition): one `<OS>.yaml` each with its `oslcquery` rows; the saved-query names of REST and Mobile datasources | `mdt manage export\|diff\|import oslcquery` |
+| `query/` | Saved queries of the applications: one `<APP>.yaml` each with its `query` rows, public and private (`owner`); a query definition of type `appclause` takes its condition from here | `mdt manage export\|diff\|import query` |
 | `apps/` | Application Designer exports (`<app>.xml`, lowercase app name) | Application Designer > Export / Import Application Definition |
 | `system/` | Shared presentations (`LIBRARY.xml`, `LOOKUPS.xml`, ...) | Application Designer > Export / Import System XML |
 
@@ -26,7 +26,9 @@ without `--dry-run` sends them. Maximo then holds what the file says, including 
 (`--no-prune` keeps rows that exist only in Maximo). A new script needs both files, and
 `scriptlanguage` in its YAML. For security groups, MXAPIGROUP can't write conditional
 rights, sites, storerooms, data restrictions and limits; import reports them for Security
-Groups. Details: `docs/internals.md`, "Manage".
+Groups. The rows of `oslcquery/` and `query/` are Maximo records of their own: import
+sends a request per row, and a row removed from a file is deleted in Maximo. Details:
+`docs/internals.md`, "Manage".
 
 Workflow: export the current definition from Maximo and commit it unchanged first.
 The next commit then shows only the project's change. Some changes are made directly

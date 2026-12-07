@@ -8,18 +8,25 @@
 // The query definitions of an object structure (Object Structures > Query Definition) are a table
 // of their own, OSLCQUERY: part oslcquery. Bela has 806 object structures (293 user-defined);
 // without NAMEs, export and diff work on all of them.
-// Import: not built yet. Import shows the differences and where to change them by hand, and sends
-// nothing. REST writes need INSERT, SAVE, DELETE on MXINTOBJECT for the API key's user (with READ
-// only: BMXAA0024E, ADD not allowed); POST, PATCH and DELETE worked on Bela.
+// Import: one PATCH with the changed settings and the added, changed and (unless --no-prune)
+// removed rows; a new object structure is one POST with everything. Rows are matched as Maximo
+// keys them: an object by its hierarchypath (sent with its objectname and Maximo's objectid), an attribute row by
+// name and intobjfldtype, an alias by name (sent with its maxintobjaliasid), an application by
+// app and usewith. Object structures are never deleted. REST writes need INSERT, SAVE and DELETE
+// on MXINTOBJECT for the API key's user (with READ only: BMXAA0024E, ADD not allowed).
 import path from 'node:path';
 import {P, fail} from '../util.mjs';
-import {PAGE, distinctIds, fetchByIdsSkipping, fieldsOf, itemsOf, manualImport, recordPart} from './manage-common.mjs';
+import {PAGE, childChanges, distinctIds, fetchByIdsSkipping, fieldChanges, fieldsOf, itemsOf, pathOf, recordPart} from './manage-common.mjs';
 
 const OS = 'os/mxintobject';
 
 const HEAD = ['intobjectname', 'description', 'module', 'usewith', 'usewithproduct', 'authapp', 'userdefined', 'queryonly', 'configurable', 'primaryapi', 'loadqueryfromapp'];
 const DETAIL = ['objectname', 'parentobjname', 'relation', 'objectorder', 'processorder'];
 const TABLES = ['maxintobjdetail', 'maxintobjapp'];
+// what Maximo sets itself: neither compared nor sent
+const STAMP = ['changeby', 'changedate'];
+const HEAD_SET = [...STAMP, 'userdefined', 'aliasconflict'];
+const DETAIL_SET = [...STAMP, 'userdefined', 'relationjoinrequired', 'relationcardinality', 'objectid'];
 
 /** the YAML document of one object structure; the rows of a detail don't repeat its intobjectname or objectname */
 function toDoc(rec) {
@@ -48,7 +55,56 @@ const header = id =>
 
 function check(doc, file) {
   for (const t of TABLES) if (doc[t] !== undefined && doc[t] !== null && !Array.isArray(doc[t])) fail(`${file}: ${t} must be a list`);
-  for (const d of doc.maxintobjdetail || []) if (!d || typeof d !== 'object' || !d.hierarchypath) fail(`${file}: a maxintobjdetail row without hierarchypath`);
+  for (const d of doc.maxintobjdetail || []) {
+    if (!d || typeof d !== 'object' || !d.hierarchypath) fail(`${file}: a maxintobjdetail row without hierarchypath`);
+    for (const t of ['maxintobjcols', 'maxintobjalias']) if (d[t] !== undefined && d[t] !== null && !Array.isArray(d[t])) fail(`${file}: ${d.hierarchypath}: ${t} must be a list`);
+  }
+}
+
+/** Maximo's record as the file shows it, with the ids Maximo keys its rows by (the file has none) */
+function withIds(rec) {
+  const doc = toDoc(rec);
+  const raw = new Map((rec.maxintobjdetail || []).map(d => [d.hierarchypath, d]));
+  for (const d of doc.maxintobjdetail || []) {
+    const r = raw.get(d.hierarchypath);
+    d.objectid = r.objectid;
+    const alias = new Map((r.maxintobjalias || []).map(a => [a.name, a.maxintobjaliasid]));
+    for (const a of d.maxintobjalias || []) a.maxintobjaliasid = alias.get(a.name);
+  }
+  return doc;
+}
+
+const depth = d => String(d.hierarchypath || '').split('/').length;
+
+/** what import sends for one object structure */
+function plan(srvRec, doc, {prune}) {
+  const srv = srvRec ? withIds(srvRec) : null;
+  const fields = [...new Set([...Object.keys(srv || {}), ...Object.keys(doc)])].filter(k => k !== 'intobjectname' && !TABLES.includes(k) && !HEAD_SET.includes(k));
+  const head = fieldChanges(srv || {}, doc, fields);
+  // a parent before its children (Maximo works out a new object's place from its parent)
+  const local = [...(doc.maxintobjdetail || [])].sort((a, b) => depth(a) - depth(b));
+  const details = childChanges(srv?.maxintobjdetail, local, {
+    key: ['hierarchypath'],
+    also: ['objectname', 'objectid'],
+    ignore: DETAIL_SET,
+    kind: 'object',
+    prune,
+    nested: {
+      maxintobjcols: {json: 'maxintobjcols', key: ['name', 'intobjfldtype'], ignore: STAMP},
+      maxintobjalias: {json: 'maxintobjalias', key: ['name'], also: ['maxintobjaliasid'], ignore: ['maxintobjaliasid']}
+    }
+  });
+  // removed objects last, and a child before its parent
+  const removed = details.bodies.filter(b => b._action === 'Delete').sort((a, b) => depth(b) - depth(a));
+  const objects = [...details.bodies.filter(b => b._action !== 'Delete'), ...removed];
+  const apps = childChanges(srv?.maxintobjapp, doc.maxintobjapp, {key: ['app', 'usewith'], ignore: [...STAMP, 'userdefined'], kind: 'application', prune});
+  const body = {...head, ...(objects.length ? {maxintobjdetail: objects} : {}), ...(apps.bodies.length ? {maxintobjapp: apps.bodies} : {})};
+  const what = [...Object.keys(head), ...details.what, ...apps.what];
+  const serverOnly = [...details.serverOnly, ...apps.serverOnly];
+  if (!srvRec) {
+    return {kind: 'new', what: ['new object structure'], notSent: [], serverOnly, requests: [{method: 'POST', path: OS, data: {intobjectname: doc.intobjectname, ...body}}]};
+  }
+  return {kind: 'change', what, notSent: [], serverOnly, requests: what.length ? [{method: 'PATCH', path: pathOf(srvRec.href), data: body}] : []};
 }
 
 const part = recordPart({
@@ -64,13 +120,8 @@ const part = recordPart({
   toDoc,
   header,
   check,
-  plan: () => fail('maxintobject: import is not built')
+  plan
 });
 
-export const {export: exportMaxintobject, diff: diffMaxintobject} = part;
-export const importMaxintobject = manualImport(part.diff, {
-  part: 'maxintobject',
-  why: 'mdt does not write object structures (MXINTOBJECT) yet',
-  where: id => `Integration > Object Structures > ${id}`
-});
-export {toDoc};
+export const {export: exportMaxintobject, diff: diffMaxintobject, import: importMaxintobject} = part;
+export {toDoc, plan};
