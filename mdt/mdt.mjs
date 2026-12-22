@@ -3,8 +3,9 @@
  * mdt - Maximo Dev Tools: Maximo Mobile and Manage configuration in git. See README.md
  * (usage) and docs/internals.md (how the IBM image, the build, the device and Maximo fit together).
  *
- *   mdt mobile ...    Mobile/Framework, Mobile/Apps: build, push, package, upload, upgrade (lib/config/mobile.mjs)
- *   mdt device ...    the connected device: status, ui, tap, type, ... (lib/comm/device.mjs, drive.mjs, adb.mjs)
+ *   mdt mobile ...    Mobile/Framework, Mobile/Apps: build, package, upload, upgrade (lib/config/mobile.mjs)
+ *   mdt device ...    the connected device: push, deploy, reload, backup, restore, ui, tap, ... (lib/comm/device.mjs, drive.mjs, adb.mjs)
+ *   mdt browser ...   local Chrome/Edge preview: start, deploy, reload, stop, ui, tap, network, ... (lib/comm/browser.mjs, drive.mjs)
  *   mdt manage ...    Manage/: export, diff, import per part (lib/config/manage-*.mjs)
  *   mdt rest ...      Maximo REST with a target's API key (lib/comm/rest.mjs)
  *
@@ -26,6 +27,7 @@ import * as managePersongroupteam from './lib/config/manage-persongroupteam.mjs'
 import * as manageQuery from './lib/config/manage-query.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
+import {activeSession, browserConnector, browserNetwork, printBrowserStatus, reloadBrowser, requireSession, resolveBrowser, startBrowser, stopBrowser} from './lib/comm/browser.mjs';
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
 import {describeTarget, loadTarget, uploadZip} from './lib/comm/upload.mjs';
 import {targetNames, targetSummary} from './lib/comm/target.mjs';
@@ -91,6 +93,8 @@ function doctor(cfg, {quiet = false} = {}) {
     const devs = new Device({...cfg, device: {...cfg.device, adb}}).devices();
     add('device', devs.length > 0, devs.length ? devs.join(', ') : 'none connected');
   }
+  const br = resolveBrowser(cfg);
+  add('browser', !!br, br ? `${br.path} (${br.from})` : 'not found (install Chrome/Edge, or set browser.executable in mdt.json)');
   add('policy', hookInstalled(), hookInstalled() ? 'Claude Code hook installed' : HOOK_HINT);
   if (!quiet) for (const r of rows) console.log(`  ${r.good ? c.green('ok ') : c.yellow('-- ')} ${r.name.padEnd(7)} ${r.detail}`);
   if (major < 22) fail('Node 22 or newer is required');
@@ -326,7 +330,7 @@ function cmdPackage(cfg, appRef, opt) {
   console.log(`  ${cfgZip.padEnd(34)} sources for the MAS Configuration app (Upload), rebuilt there`);
   console.log(`  ${'app-source.zip'.padEnd(34)} raw source archive (the one inside the binary)`);
   console.log(`  ${'release.json'.padEnd(34)} versions, image, git commit, sha256`);
-  console.log(`Test this exact build on the device: mdt mobile push ${app.id} --release`);
+  console.log(`Test this exact build on the device: mdt device push ${app.id} --release  (or browser: mdt browser start ${app.id} --release --target <name>)`);
   return dir;
 }
 
@@ -481,7 +485,17 @@ function buildFor(cfg, appRef, opt) {
   }
   const out = P.out(app.id);
   const meta = readJson(path.join(out, 'mdt-build.json')) || fail(`no build for ${app.id}: mdt mobile build ${app.id}`);
-  return {app, meta, zip: path.join(out, meta.zip), index: path.join(out, 'www', 'index.html'), from: rel(out)};
+  return {app, meta, zip: path.join(out, meta.zip), index: path.join(out, 'www', 'index.html'), wwwDir: path.join(out, 'www'), from: rel(out)};
+}
+
+function browserBundleFor(cfg, appRef, opt) {
+  const b = buildFor(cfg, appRef, opt);
+  if (b.wwwDir) return {appId: b.app.id, wwwDir: b.wwwDir, meta: b.meta, from: b.from};
+  const stage = path.join(P.browser, 'release', b.app.id, 'www');
+  fs.rmSync(stage, {recursive: true, force: true});
+  fs.mkdirSync(stage, {recursive: true});
+  run(tarExe(), ['-xf', b.zip, '-C', stage]);
+  return {appId: b.app.id, wwwDir: stage, meta: b.meta, from: b.from};
 }
 
 async function cmdPush(cfg, appRef, opt) {
@@ -609,49 +623,51 @@ async function cmdManage(cfg, {pos, opt}) {
   }
 }
 
-// ================================================================ driving the app
+// ================================================================ driving the app (device & browser)
 
-async function cmdDrive(cfg, cmd, rest, opt) {
-  const dev = new Device(cfg, opt).ensure();
+async function cmdDrive(conn, cmd, rest, opt, {reloadFn} = {}) {
+  const ns = conn.kind || 'device';
   const app = opt.app || 'current';
   switch (cmd) {
     case 'ui': {
-      const u = await drive.uiDump(dev, {app, all: !!opt.all, textLimit: Number(opt['text-limit'] || 2500)});
+      const u = await drive.uiDump(conn, {app, all: !!opt.all, textLimit: Number(opt['text-limit'] || 2500)});
       return console.log(opt.json ? JSON.stringify(u, null, 1) : drive.formatUi(u));
     }
     case 'tap':
-      return drive.tap(dev, rest[0], opt);
-    case 'type':
-      return drive.type(dev, rest[0], rest[1], opt);
+      return drive.tap(conn, rest[0], opt);
+    case 'type': {
+      const hasOpt = opt.id || opt.selector || opt.text;
+      return drive.type(conn, hasOpt ? undefined : rest[0], hasOpt ? rest[0] : rest[1], opt);
+    }
     case 'key':
-      return drive.key(dev, rest[0] || '');
+      return drive.key(conn, rest[0] || '');
     case 'scroll':
-      return drive.scroll(dev, rest[0] || 'down', opt);
+      return drive.scroll(conn, rest[0] || 'down', opt);
     case 'wait':
-      if (!rest[0] && !opt.selector) fail('usage: mdt device wait "<text>" | --selector <css>  [--timeout 20] [--gone]');
-      return drive.waitFor(dev, rest[0], opt);
+      if (!rest[0] && !opt.selector) fail(`usage: mdt ${ns} wait "<text>" | --selector <css>  [--timeout 20] [--gone]`);
+      return drive.waitFor(conn, rest[0], opt);
     case 'eval':
-      if (!rest[0]) fail('usage: mdt device eval "<js expression>" [--app <id>|navigator]');
-      return console.log(JSON.stringify(await drive.evalJs(dev, rest[0], {app}), null, 1));
+      if (!rest[0]) fail(`usage: mdt ${ns} eval "<js expression>" [--app <id>${ns === 'device' ? '|navigator' : ''}]`);
+      return console.log(JSON.stringify(await drive.evalJs(conn, rest[0], {app}), null, 1));
     case 'state': {
-      const st = await drive.appState(dev, {app});
+      const st = await drive.appState(conn, {app});
       if (st?.error) fail(st.error);
-      if (!st.hook) return warn(`${st.app}: no test hook. It exists in mdt debug builds only: mdt mobile deploy ${st.app} --debug`);
+      if (!st.hook) return warn(`${st.app}: no test hook. It exists in mdt debug builds only: mdt ${ns} deploy ${st.app} --debug`);
       return console.log(JSON.stringify(st, null, 1));
     }
     case 'console': {
-      const before = opt.reload ? async () => reload(dev, String(opt.app || rest[0] || 'navigator').toLowerCase()) : null;
-      const msgs = await drive.consoleLog(dev, opt, before);
+      const before = opt.reload && reloadFn ? async () => reloadFn(opt, rest) : null;
+      const msgs = await drive.consoleLog(conn, opt, before);
       if (opt.json) return console.log(JSON.stringify(msgs, null, 1));
       for (const m of msgs.slice(-Number(opt.limit || 200))) console.log(`${m.level.padEnd(9)} ${m.text.slice(0, 500)}${m.at ? c.dim(`  @${m.at}`) : ''}`);
       return info(`${msgs.length} message(s)${opt.errors ? ' (errors/warnings only)' : ''}`);
     }
     case 'screenshot': {
       const outFile = opt.out ? path.resolve(opt.out) : undefined;
-      return console.log(opt.webview ? await drive.webviewScreenshot(dev, outFile) : drive.screenshot(dev, outFile));
+      return console.log(ns === 'browser' || opt.webview ? await drive.webviewScreenshot(conn, outFile) : drive.screenshot(conn.dev, outFile));
     }
     case 'logcat':
-      return console.log(drive.logcat(dev, opt));
+      return console.log(drive.logcat(conn.dev, opt));
   }
 }
 
@@ -677,10 +693,12 @@ const HELP = {
   mdt <namespace> <command> ...          mdt help <namespace>: its commands and options
 
 namespaces
-  mobile    Maximo Mobile (Mobile/Framework, Mobile/Apps): build, push, deploy, package, upload,
-            publish, ootb, upgrade, diff, app import, image build, env, backup, restore, reload
-  device    the connected Android device: status, adb, ui, tap, type, key, scroll, wait, state,
-            eval, console, screenshot, logcat
+  mobile    Maximo Mobile (Mobile/Framework, Mobile/Apps): build, package, upload, publish,
+            ootb, upgrade, diff, app import, image build, env
+  device    the connected Android device: push, deploy, reload, backup, restore, status, adb,
+            ui, tap, type, key, scroll, wait, state, eval, console, screenshot, logcat
+  browser   local Chrome/Edge preview: start, deploy, reload, stop, status,
+            ui, tap, type, key, scroll, wait, state, eval, console, screenshot, network
   manage    Maximo Manage configuration (Manage/): export | diff | import <part>
             parts: autoscript, maxgroup, groupuser, maxdomain, persongroup, persongroupteam, crontaskdef,
             maxintobject, oslcquery, query
@@ -690,7 +708,7 @@ general
   init                        prerequisites, Mobile/Framework/OOTB from images/*.tar, build env from the device
   doctor | status
   policy | policy set key=value ...   agent policy (AGENTS.md defaults, AGENTS.local.md per clone)
-  help [mobile|device|manage|rest]
+  help [mobile|device|browser|manage|rest]
 
 project layout
   Mobile/Framework/OOTB  Mobile/Framework/CUSTOMIZED      IBM framework / yours (builds use CUSTOMIZED)
@@ -712,11 +730,8 @@ OOTB, customizations, Maximo upgrades
   upgrade [--dry-run] [--base REF] [--force]      merge OOTB changes since REF (default HEAD) into CUSTOMIZED
   env | env detect [app] | env set VITE_X=... | env unset VITE_X     build env baked into the apps
 
-build & device   (device commands need a debuggable Maximo Mobile APK; --serial <id> with several devices)
+build & import
   build <app> [--debug] [--no-framework]
-  push <app> [--release [dir]] [--dry-run] [--no-backup] [--no-reload] [--restart] [--keep-old-assets]
-  deploy <app> [--debug]      build + push
-  reload [app] [--restart] | restore <app> [backup.tar] | backup <app>
   app import <appId> [--ootb] [--as FOLDER]       an installed app's sources, from the device
 
 release
@@ -730,6 +745,11 @@ release
   status                      APK version, DEBUGGABLE?, DevTools socket, app versions on the device
   adb | adb update [--os windows,linux,macosx|all] [--channel beta]   Google's platform-tools in mdt/platform-tools
 
+install & reload   (needs a debuggable Maximo Mobile APK)
+  push <app> [--release [dir]] [--dry-run] [--no-backup] [--no-reload] [--restart] [--keep-old-assets]
+  deploy <app> [--debug] [--no-framework]         build + push
+  reload [app] [--restart] | restore <app> [backup.tar] | backup <app>
+
 drive & test the app   (target = the visible app; --app <id>|navigator)
   ui [--all] [--json]         visible controls as [ref] lines + page text
   tap <ref|"text"> | --id <element id> | --selector css | --xy x,y [--nth N] [--js]
@@ -740,6 +760,28 @@ drive & test the app   (target = the visible app; --app <id>|navigator)
   eval "<js>"                 run JS in the app window, print the result
   console [--seconds 3] [--errors] [--reload]     logcat [--lines 200] [--grep re]
   screenshot [--webview] [--out f.png]
+`,
+  browser: `mdt browser: local Chrome/Edge preview connected to a target   (targets/<name>.json)
+
+preview lifecycle   (serves out/<app>/www on the real Manage URL; MAS LDAP/SAML login works natively)
+  start <app> --target T [--release [dir]] [--headless] [--viewport phone|tablet|WxH]
+                         [--profile name] [--path /maximo/oslc/graphite] [--browser exe] [--restart] [--dry-run]
+  deploy <app> [--target T] [--debug] [--no-framework] [--headless] [--viewport ...]   build + start/reload
+  reload                      reload the page (picks up a new build; keeps your login session)
+  stop                        close the managed browser and stop the interceptor daemon
+  status                      running session, target, URL, DevTools port, intercepted/blocked request counts
+
+drive & debug the app   (same CDP driver as mdt device; you can click & use F12 DevTools manually too)
+  ui [--all] [--json]         visible controls as [ref] lines + page text
+  tap <ref|"text"> | --id <element id> | --selector css | --xy x,y [--nth N] [--js]
+  type <ref|"text"> "value" [--clear] [--enter]
+  key back|enter|tab|escape|backspace|arrowdown|arrowup
+  scroll [down|up|<ref>]      wait "<text>" | --selector css [--timeout 20] [--gone]
+  state                       page, page stack, datasource counts (debug builds)
+  eval "<js>"                 run JS in the app window, print the result
+  console [--seconds 3] [--errors] [--reload]
+  network [--errors] [--api] [--grep re] [--limit 100] [--json]
+  screenshot [--out f.png]
 `,
   manage: `mdt manage: Maximo Manage configuration in Manage/, part by part   (targets/<name>.json, as mdt rest)
 
@@ -802,20 +844,22 @@ parts (named after Maximo's tables)
 `
 };
 
-// namespace -> commands; the old top-level commands only say where they went
+// namespace -> commands; old commands only say where they went
 const NAMESPACES = {
-  mobile: ['build', 'push', 'deploy', 'package', 'upload', 'publish', 'ootb', 'upgrade', 'diff', 'app', 'image', 'env', 'backup', 'restore', 'reload'],
-  device: ['status', 'adb', 'ui', 'tap', 'type', 'key', 'scroll', 'wait', 'state', 'eval', 'console', 'screenshot', 'logcat'],
+  mobile: ['build', 'package', 'upload', 'publish', 'ootb', 'upgrade', 'diff', 'app', 'image', 'env'],
+  device: ['push', 'deploy', 'reload', 'backup', 'restore', 'status', 'adb', 'ui', 'tap', 'type', 'key', 'scroll', 'wait', 'state', 'eval', 'console', 'screenshot', 'logcat'],
+  browser: ['start', 'deploy', 'reload', 'stop', 'status', 'ui', 'tap', 'type', 'key', 'scroll', 'wait', 'state', 'eval', 'console', 'screenshot', 'network'],
   manage: ['export', 'diff', 'import']
 };
 const MOVED = Object.fromEntries(
   ['mobile', 'device'].flatMap(ns => NAMESPACES[ns].filter(x => x !== 'status').map(x => [x, ns]))
 );
+const MOBILE_MOVED_TO_DEVICE = new Set(['push', 'deploy', 'reload', 'backup', 'restore']);
 
 const VALUE_OPTS = new Set([
   'packages', 'name', 'tag', 'save', 'out', 'target', 'release', 'serial', 'as', 'to', 'base',
   'app', 'selector', 'text', 'nth', 'xy', 'seconds', 'timeout', 'lines', 'grep', 'limit', 'text-limit', 'id', 'os', 'channel',
-  'data', 'action', 'properties', 'via'
+  'data', 'action', 'properties', 'via', 'viewport', 'profile', 'path', 'browser'
 ]);
 
 function parseArgs(argv) {
@@ -861,40 +905,96 @@ async function mobile(cfg, cmd, rest, opt) {
     case 'app':
       if (rest[0] === 'import') return cmdAppImport(cfg, rest[1], opt);
       return fail('usage: mdt mobile app import <appId> [--ootb] [--as FOLDER]');
-    case 'backup': {
-      const dev = new Device(cfg, opt).ensure();
-      const appId = String(rest[0] || '').toLowerCase();
-      if (!dev.listApps().includes(appId)) fail(`${appId || '<app>'} is not installed on the device`);
-      return void backup(dev, appId);
-    }
-    case 'push':
-      return cmdPush(cfg, rest[0], opt);
-    case 'deploy':
-      buildApp(cfg, rest[0], opt);
-      return cmdPush(cfg, rest[0], opt);
-    case 'reload':
-      return reload(new Device(cfg, opt).ensure(), String(rest[0] || 'navigator').toLowerCase(), {restart: !!opt.restart});
-    case 'restore':
-      return cmdRestore(cfg, rest[0], rest[1], opt);
   }
 }
 
 async function device(cfg, cmd, rest, opt) {
   if (cmd === 'status') return printDevice(new Device(cfg, opt));
   if (cmd === 'adb') return cmdAdb(cfg, {pos: rest, opt});
-  return cmdDrive(cfg, cmd, rest, opt);
+  if (cmd === 'backup') {
+    const dev = new Device(cfg, opt).ensure();
+    const appId = String(rest[0] || '').toLowerCase();
+    if (!dev.listApps().includes(appId)) fail(`${appId || '<app>'} is not installed on the device`);
+    return void backup(dev, appId);
+  }
+  if (cmd === 'push') return cmdPush(cfg, rest[0], opt);
+  if (cmd === 'deploy') {
+    if (opt['dry-run']) {
+      const app = appOf(rest[0]);
+      console.log(`device deploy ${app.id} (${opt.debug ? 'debug' : 'release'}): would build then push to ${cfg.device.package}`);
+      return;
+    }
+    buildApp(cfg, rest[0], opt);
+    return cmdPush(cfg, rest[0], opt);
+  }
+  if (cmd === 'reload') return reload(new Device(cfg, opt).ensure(), String(rest[0] || 'navigator').toLowerCase(), {restart: !!opt.restart});
+  if (cmd === 'restore') return cmdRestore(cfg, rest[0], rest[1], opt);
+  const dev = new Device(cfg, opt).ensure();
+  return cmdDrive(drive.deviceConnector(dev), cmd, rest, opt, {
+    reloadFn: (o, r) => reload(dev, String(o.app || r[0] || 'navigator').toLowerCase())
+  });
+}
+
+async function browser(cfg, cmd, rest, opt) {
+  if (cmd === 'status') return printBrowserStatus(cfg);
+  if (cmd === 'stop') return stopBrowser();
+  if (cmd === 'start') {
+    const bundle = browserBundleFor(cfg, rest[0], opt);
+    if (opt['dry-run']) {
+      const br = resolveBrowser(cfg, opt.browser);
+      console.log(`browser start ${bundle.appId} (${bundle.meta?.debug ? 'debug' : 'release'}, ${bundle.from}):`);
+      console.log(`  bundle   ${rel(bundle.wwwDir)}`);
+      console.log(`  target   ${opt.target || '(sole target in targets/)'}`);
+      console.log(`  browser  ${br ? br.path : 'not found'}`);
+      return;
+    }
+    return void (await startBrowser(cfg, bundle, opt));
+  }
+  if (cmd === 'deploy') {
+    const cur = await activeSession();
+    const effOpt = !opt.target && cur ? {...opt, target: cur.targetName} : opt;
+    if (opt['dry-run']) {
+      const app = appOf(rest[0]);
+      console.log(`browser deploy ${app.id} (${opt.debug ? 'debug' : 'release'}): would build then ${cur ? 'reload/switch' : 'start'} browser on ${effOpt.target || '(sole target)'}`);
+      return;
+    }
+    buildApp(cfg, rest[0], opt);
+    const bundle = browserBundleFor(cfg, rest[0], effOpt);
+    return void (await startBrowser(cfg, bundle, effOpt));
+  }
+  if (cmd === 'reload') {
+    const s = await requireSession();
+    const outMeta = readJson(path.join(P.out(s.appId), 'mdt-build.json'));
+    const bundle = outMeta && fs.existsSync(path.join(P.out(s.appId), 'www', 'index.html')) ? {wwwDir: path.join(P.out(s.appId), 'www'), meta: outMeta} : null;
+    return reloadBrowser(bundle);
+  }
+  if (cmd === 'network') {
+    const items = await browserNetwork(opt);
+    if (opt.json) return console.log(JSON.stringify(items, null, 1));
+    for (const i of items) {
+      const st = i.error ? c.red('ERR') : i.status === null ? c.dim('...') : i.status >= 400 ? c.red(String(i.status)) : c.green(String(i.status));
+      const tag = i.source === 'local' ? c.dim('[local]  ') : i.source === 'blocked' ? c.yellow('[blocked]') : '         ';
+      console.log(`${st.padEnd(4)} ${i.method.padEnd(6)} ${tag} ${i.url}${i.durationMs !== undefined ? c.dim(` (${i.durationMs}ms)`) : ''}${i.error ? c.red(`  ${i.error}`) : ''}`);
+    }
+    return info(`${items.length} request(s)${opt.errors ? ' (errors/blocked only)' : ''}${opt.api ? ' (Maximo API only)' : ''}`);
+  }
+  const s = await requireSession();
+  return cmdDrive(browserConnector(s), cmd, rest, opt, {
+    reloadFn: () => reloadBrowser()
+  });
 }
 
 async function main() {
   const {pos, opt} = parseArgs(process.argv.slice(2));
   const [cmd, sub, ...rest] = pos;
   if (MOVED[cmd]) fail(`moved: use mdt ${MOVED[cmd]} ${cmd}`);
+  if (cmd === 'mobile' && MOBILE_MOVED_TO_DEVICE.has(sub)) fail(`moved: use mdt device ${sub}`);
   const cfg = loadCfg();
   enforcePolicy(pos, opt);
-  if (cmd === 'mobile' || cmd === 'device') {
+  if (cmd === 'mobile' || cmd === 'device' || cmd === 'browser') {
     if (!sub || sub === 'help') return void process.stdout.write(HELP[cmd]);
     if (!NAMESPACES[cmd].includes(sub)) fail(`unknown: mdt ${cmd} ${sub} (mdt help ${cmd})`);
-    return cmd === 'mobile' ? mobile(cfg, sub, rest, opt) : device(cfg, sub, rest, opt);
+    return cmd === 'mobile' ? mobile(cfg, sub, rest, opt) : cmd === 'device' ? device(cfg, sub, rest, opt) : browser(cfg, sub, rest, opt);
   }
   const a = {pos: pos.slice(1), opt};
   switch (cmd) {

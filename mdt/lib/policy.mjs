@@ -19,9 +19,12 @@ const IMPORT_LEVELS = ['never', 'ask', 'auto'];
 
 export const LEVELS = {
   // communicators: move data to and from an environment
-  device: ['off', 'read-only', 'ask', 'auto'], // push/reload/restore/restart on the device
-  'device-ui': ['off', 'read-only', 'ask', 'auto'], // driving the app: tap, type, key, eval
-  'device-data': ['ask', 'auto'], // saving/submitting/syncing records while driving (agent behavior)
+  device: ['off', 'read-only', 'ask', 'auto'], // push/deploy/reload/restore/restart on the device
+  'device-ui': ['off', 'read-only', 'ask', 'auto'], // driving the app on the device: tap, type, key, eval
+  'device-data': ['ask', 'auto'], // saving/submitting/syncing records while driving the device (agent behavior)
+  browser: ['off', 'read-only', 'ask', 'auto'], // start/deploy/reload/stop local browser preview
+  'browser-ui': ['off', 'read-only', 'ask', 'auto'], // driving the app in the browser: tap, type, key, eval
+  'browser-data': ['ask', 'auto'], // saving/submitting records while driving the browser (agent behavior)
   rest: ['off', 'read-only', 'ask', 'auto'], // Maximo REST: GET = read, anything else = write
   // configuration parts: folders in git
   'mobile-framework': ['read-only', 'ask', 'auto'], // edits under Mobile/Framework/CUSTOMIZED
@@ -42,6 +45,9 @@ export const DEFAULTS = {
   device: 'ask',
   'device-ui': 'ask',
   'device-data': 'ask',
+  browser: 'ask',
+  'browser-ui': 'ask',
+  'browser-data': 'ask',
   rest: 'read-only',
   'mobile-framework': 'ask',
   'mobile-apps': 'auto',
@@ -85,10 +91,15 @@ export function loadPolicy() {
       sources[k] = path.basename(f);
     }
   }
-  const cap = policy.device === 'off' ? 'off' : policy.device === 'read-only' && ['ask', 'auto'].includes(policy['device-ui']) ? 'read-only' : null;
-  if (cap && policy['device-ui'] !== cap) {
-    policy['device-ui'] = cap;
-    sources['device-ui'] = `capped by device: ${policy.device}`;
+  for (const [base, ui] of [
+    ['device', 'device-ui'],
+    ['browser', 'browser-ui']
+  ]) {
+    const cap = policy[base] === 'off' ? 'off' : policy[base] === 'read-only' && ['ask', 'auto'].includes(policy[ui]) ? 'read-only' : null;
+    if (cap && policy[ui] !== cap) {
+      policy[ui] = cap;
+      sources[ui] = `capped by ${base}: ${policy[base]}`;
+    }
   }
   return {policy, sources, aliases};
 }
@@ -115,6 +126,7 @@ export function writeLocalPolicy(changes) {
 // ...) only print "moved: use mdt ..." and are not classified.
 const MDT_CLASSES = {
   'device status': 'device-read',
+  'device backup': 'device-read',
   'device ui': 'device-read',
   'device wait': 'device-read',
   'device scroll': 'device-read',
@@ -122,15 +134,30 @@ const MDT_CLASSES = {
   'device console': 'device-read',
   'device logcat': 'device-read',
   'device screenshot': 'device-read',
+  'device push': 'device-write',
+  'device deploy': 'device-write',
+  'device restore': 'device-write',
+  'device reload': 'device-write',
   'device tap': 'device-ui',
   'device type': 'device-ui',
   'device key': 'device-ui',
   'device eval': 'device-ui',
-  'mobile backup': 'device-read',
-  'mobile push': 'device-write',
-  'mobile deploy': 'device-write',
-  'mobile restore': 'device-write',
-  'mobile reload': 'device-write',
+  'browser status': 'browser-read',
+  'browser ui': 'browser-read',
+  'browser wait': 'browser-read',
+  'browser scroll': 'browser-read',
+  'browser state': 'browser-read',
+  'browser console': 'browser-read',
+  'browser screenshot': 'browser-read',
+  'browser network': 'browser-read',
+  'browser start': 'browser-write',
+  'browser deploy': 'browser-write',
+  'browser reload': 'browser-write',
+  'browser stop': 'browser-write',
+  'browser tap': 'browser-ui',
+  'browser type': 'browser-ui',
+  'browser key': 'browser-ui',
+  'browser eval': 'browser-ui',
   'mobile upload': 'mobile-publish',
   'mobile publish': 'mobile-publish',
   'mobile ootb': 'ootb-write',
@@ -140,7 +167,7 @@ const MDT_CLASSES = {
 };
 
 // mdt options that take a value (as mdt parses them), so `--serial X device tap` still finds `device tap`
-const VALUE_OPT = /^--(packages|name|tag|save|out|target|release|serial|as|to|base|app|selector|text|nth|xy|seconds|timeout|lines|grep|limit|text-limit|id|os|channel|data|action|properties|via)$/;
+const VALUE_OPT = /^--(packages|name|tag|save|out|target|release|serial|as|to|base|app|selector|text|nth|xy|seconds|timeout|lines|grep|limit|text-limit|id|os|channel|data|action|properties|via|viewport|profile|path|browser)$/;
 
 /** the words of an mdt command line without its options (and their values) */
 function positionals(args) {
@@ -171,11 +198,13 @@ export function classifyMdt(args) {
   if (ns === 'mobile' && cmd === 'env') return sub === 'detect' ? 'device-read' : null;
   if (ns === 'mobile' && cmd === 'upgrade' && dry) return null;
   if (ns === 'device' && cmd === 'console' && args.includes('--reload')) return 'device-write';
+  if (ns === 'browser' && cmd === 'console' && args.includes('--reload')) return 'browser-write';
   // a dry run reads the server only
   if (ns === 'manage' && cmd === 'import') return dry ? 'rest-read' : `manage-import:${sub || ''}`;
   const cls = MDT_CLASSES[`${ns} ${cmd}`];
   if (!cls) return null;
   if (dry && cls === 'device-write') return 'device-read';
+  if (dry && cls === 'browser-write') return 'browser-read';
   if (dry && cls === 'mobile-publish') return null;
   return cls;
 }
@@ -205,6 +234,12 @@ export function decide(policy, cls) {
       return how('device', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
     case 'device-ui':
       return how('device-ui', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
+    case 'browser-read':
+      return how('browser', {off: 'deny', 'read-only': 'allow', ask: 'allow', auto: 'allow'});
+    case 'browser-write':
+      return how('browser', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
+    case 'browser-ui':
+      return how('browser-ui', {off: 'deny', 'read-only': 'deny', ask: 'ask', auto: 'allow'});
     case 'mobile-framework-write':
       return how('mobile-framework', write);
     case 'mobile-apps-write':
@@ -512,6 +547,9 @@ export function decideToolCall(toolName, input, policy) {
     'device-read': 'reading from the device',
     'device-write': 'installing/reloading on the device',
     'device-ui': 'driving the app UI on the device',
+    'browser-read': 'reading from the browser preview',
+    'browser-write': 'starting/reloading/stopping the browser preview',
+    'browser-ui': 'driving the app UI in the browser',
     'adb-risky': 'a raw adb command that can lose device data (uninstall, pm clear, rm, settings, reboot)',
     'mobile-framework-write': 'changing framework sources (Mobile/Framework/CUSTOMIZED)',
     'mobile-apps-write': 'changing app sources (Mobile/Apps/CUSTOMIZED)',

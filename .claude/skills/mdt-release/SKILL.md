@@ -16,8 +16,7 @@ Never upload debug builds (mdt refuses).
 2. Mobile/Framework/CUSTOMIZED and Mobile/Apps/CUSTOMIZED committed. `release.json` records the
    commit and whether those trees were dirty; mdt warns when they are.
 3. `mdt mobile package <app>` creates a release build in `dist/<app>/<version>-<time>/`.
-4. Test that exact build: `mdt mobile push <app> --release` (writes to the device: only if
-   the user wants a device test).
+4. Test that exact build: `mdt device push <app> --release` (or `mdt browser start <app> --release --target <name>`, only if the user wants a test).
 5. `mdt mobile upload <app> --target <name> --dry-run`, then show the user the method,
    URL (secrets masked) and target.
 6. `mdt mobile upload <app> --target <name>` asks to type the app id (`--yes` skips it,

@@ -1,6 +1,6 @@
 # targets/
 
-Maximo environments for `mdt mobile upload` / `mdt mobile publish`, `mdt rest` and
+Maximo environments for `mdt mobile upload` / `mdt mobile publish`, `mdt browser`, `mdt rest` and
 `mdt manage`: one JSON file per environment, `targets/<name>.json`. They hold
 credentials and are git-ignored (only `example.json` and this README are tracked). mdt
 masks secrets in everything it prints; don't paste a key into chat or a commit either.
@@ -22,6 +22,14 @@ TLS (curl, uploads and `mdt rest`):
   the PC.
 - `insecure: true` skips TLS verification (self-signed test clusters only). `cacert` wins
   when both are set.
+
+For `mdt browser`:
+- No credentials are needed in the target file: Chrome opens the real Manage Graphite URL
+  (`/<context>/oslc/graphite/<app>/index.html`) so MAS LDAP/SAML login works natively in the
+  browser as any test user.
+- `graphitePath` (optional): override the default `/<context>/oslc/graphite` base path.
+- `readOnly: true` also applies to `mdt browser`: non-GET requests to `/<context>/(oslc|api)/`
+  are blocked in Chrome with HTTP 403.
 
 For `mdt rest` and `mdt manage`:
 - `readOnly: true`: mdt refuses everything but GET on this target (no imports either),

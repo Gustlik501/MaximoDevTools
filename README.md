@@ -24,8 +24,9 @@ mdt.cmd <namespace> <command>     PowerShell / cmd          ./mdt.sh <namespace>
 
 | namespace | what |
 |---|---|
-| `mdt mobile` | `build`, `push`, `deploy`, `package`, `upload`, `publish`, `ootb`, `upgrade`, `diff`, `app import`, `image build`, `env`, `backup`, `restore`, `reload` |
-| `mdt device` | `status`, `adb`, `ui`, `tap`, `type`, `key`, `scroll`, `wait`, `state`, `eval`, `console`, `screenshot`, `logcat` |
+| `mdt mobile` | `build`, `package`, `upload`, `publish`, `ootb`, `upgrade`, `diff`, `app import`, `image build`, `env` |
+| `mdt device` | `push`, `deploy`, `reload`, `backup`, `restore`, `status`, `adb`, `ui`, `tap`, `type`, `key`, `scroll`, `wait`, `state`, `eval`, `console`, `screenshot`, `logcat` |
+| `mdt browser` | `start`, `deploy`, `reload`, `stop`, `status`, `ui`, `tap`, `type`, `key`, `scroll`, `wait`, `state`, `eval`, `console`, `screenshot`, `network` |
 | `mdt manage` | `export`, `diff`, `import` + a part (`autoscript`, `maxgroup`, `groupuser`, `maxdomain`, `persongroup`, `persongroupteam`, `crontaskdef`, `maxintobject`, `oslcquery`, `query`) |
 | `mdt rest` | `GET\|POST\|PATCH\|DELETE <path>`: Maximo REST with a target's API key |
 | general | `init`, `doctor`, `status`, `policy`, `help` |
@@ -105,8 +106,12 @@ copies the build env (`VITE_MAS_DOMAIN`, ...) from the device. Without a device,
   usual. Never edit OOTB by hand.
 - `mdt mobile build techmobile --debug` builds unminified with source maps. Release builds
   (without `--debug`) use the same steps and tools as the Configuration app.
-- `mdt mobile deploy techmobile --debug` builds, backs up, pushes to the device and reloads
-  the app.
+- **On a device**: `mdt device deploy techmobile --debug` builds, backs up, pushes to the
+  device and reloads the app.
+- **Without a device (local Chrome/Edge)**: `mdt browser deploy techmobile --target uat --debug`
+  builds and opens Chrome on the real Manage URL (`/maximo/oslc/graphite/techmobile/index.html`)
+  while serving your local `out/techmobile/www` bundle over CDP. Log in manually with MAS
+  LDAP/SAML as any test user; rebuilds + `mdt browser reload` (or `F5`) keep your session.
 - `mdt mobile diff` shows what you changed vs IBM and writes `patches/framework.patch`,
   `patches/techmobile.patch`.
 
@@ -143,9 +148,12 @@ The report goes to `.mdt/upgrade/<time>/REPORT.md`. IBM's XML tool isn't used fo
 result itself, because it rewrites every attribute's order (thousands of changed lines in
 a diff).
 
-## Driving the app (you or an agent)
+## Driving the app (device or browser)
+
+Device (`mdt device`) and local Chrome/Edge preview (`mdt browser`) share the same CDP driver:
 
 ```powershell
+# device (connected Android tablet/phone)
 mdt device ui                          # visible controls as [ref] "label" #id (in: card text) + page text
 mdt device tap 4                       # or tap "Razširi" | --id "cardtemplate1[9]_chevron" | --selector css
 mdt device type 7 "pump" --enter       # key back | wake | enter ...    scroll down
@@ -153,10 +161,18 @@ mdt device wait "Delovni nalog"        # until text (or --selector) shows up, --
 mdt device state                       # current page, page stack, datasources (debug builds)
 mdt device console --errors            # JS errors, including ones logged before attaching
 mdt device screenshot                  # PNG (screen must be on)
+
+# browser (no device needed; click manually and use F12 DevTools in the same Chrome window)
+mdt browser start techmobile --target uat [--viewport phone|tablet] [--headless]
+mdt browser ui | tap | type | wait | state | console --errors | screenshot
+mdt browser network --errors           # captured Maximo/app HTTP requests and readOnly blocks
+mdt browser reload                     # pick up a new build without losing your MAS login session
+mdt browser stop                       # close Chrome and stop the background interceptor
 ```
 
-Debugging by hand: open `chrome://inspect` in Chrome on the PC and inspect *Navigator*.
-The app runs in the `navigator_Iframe` frame.
+Debugging by hand: on a device, open `chrome://inspect` in Chrome and inspect *Navigator*
+(app runs in `navigator_Iframe`). In `mdt browser`, just press `F12` directly in the opened
+Chrome window.
 
 ## Manage: scripts, security groups, domains
 
@@ -261,8 +277,11 @@ environment; configuration parts are folders in git.
 | key | levels | covers |
 |---|---|---|
 | `device` | off / read-only / **ask** / auto | push, deploy, restore, reload, restart on the device |
-| `device-ui` | off / read-only / **ask** / auto | tap, type, key, eval |
-| `device-data` | **ask** / auto | saving, submitting, syncing records while testing |
+| `device-ui` | off / read-only / **ask** / auto | tap, type, key, eval on the device |
+| `device-data` | **ask** / auto | saving, submitting, syncing records while testing on the device |
+| `browser` | off / read-only / **ask** / auto | start, deploy, reload, stop local Chrome/Edge preview |
+| `browser-ui` | off / read-only / **ask** / auto | tap, type, key, eval in the browser preview |
+| `browser-data` | **ask** / auto | saving, submitting records while testing in the browser |
 | `rest` | off / **read-only** / ask / auto | Maximo REST: GET = read; POST, PATCH, DELETE, `--action` = write |
 | `mobile-framework` | read-only / **ask** / auto | edits in `Mobile/Framework/CUSTOMIZED` (was `framework`) |
 | `mobile-apps` | read-only / ask / **auto** | edits in `Mobile/Apps/CUSTOMIZED` (was `apps`) |
@@ -291,7 +310,8 @@ mdt also refuses blocked actions when run non-interactively.
 | `app-source.zip` | raw source archive (also inside the binary) | archive |
 | `release.json` | versions, image, commit, sha256 | |
 
-Test the exact release first: `mdt mobile push techmobile --release`. Uploads go to the Maximo
+Test the exact release first: `mdt device push techmobile --release` (or
+`mdt browser start techmobile --release --target uat`). Uploads go to the Maximo
 **server** (`targets/<name>.json`, see `targets/example.json`); devices pick the
 new version up on their next update check.
 

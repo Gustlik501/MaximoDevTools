@@ -35,7 +35,11 @@ export const P = {
   appsCust: path.join(ROOT, 'Mobile', 'Apps', 'CUSTOMIZED'),
   manage: path.join(ROOT, 'Manage'),
   out: appId => path.join(ROOT, 'out', appId),
-  backups: appId => path.join(ROOT, '.mdt', 'backups', appId)
+  backups: appId => path.join(ROOT, '.mdt', 'backups', appId),
+  browser: path.join(ROOT, '.mdt', 'browser'),
+  browserSession: path.join(ROOT, '.mdt', 'browser', 'session.json'),
+  browserProfiles: path.join(ROOT, '.mdt', 'browser', 'profiles'),
+  browserLog: path.join(ROOT, '.mdt', 'browser', 'daemon.log')
 };
 
 export const APP_ID_RE = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -135,6 +139,7 @@ export function loadCfg() {
   const cfg = readJson(P.cfg, {});
   cfg.device ??= {};
   cfg.device.package ??= 'com.ibm.iot.maximo.mobile';
+  cfg.browser ??= {};
   cfg.container ??= {};
   cfg.buildEnv ??= {};
   return cfg;

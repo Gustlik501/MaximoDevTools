@@ -7,12 +7,13 @@ debuggable Maximo Mobile 1.0.14 on Android 16, and from Maximo Manage 9.x
 ## mdt itself
 
 ```
-mdt/mdt.mjs            entry: namespaces (mobile, device, manage, rest), general commands, help
+mdt/mdt.mjs            entry: namespaces (mobile, device, browser, manage, rest), general commands, help
 mdt/lib/util.mjs       paths (P), logging, processes, mdt.json, app discovery
 mdt/lib/policy.mjs     agent policy: keys, AGENTS.md / AGENTS.local.md, command and path classes
 mdt/lib/container.mjs  Podman/Docker
 mdt/lib/comm/          communicators, they move data and know nothing about its content:
-                       adb.mjs, device.mjs (push, reload, backup), drive.mjs (ui, tap, ...),
+                       adb.mjs, device.mjs (push, reload, backup), browser.mjs + browser-daemon.mjs
+                       (Chrome/Edge preview + CDP Fetch bundle override), drive.mjs (shared CDP: ui, tap, ...),
                        rest.mjs (Maximo REST, local or via the device), target.mjs, upload.mjs
 mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
                        upgrade, image), manage-autoscript.mjs, manage-common.mjs (the record
@@ -23,11 +24,12 @@ mdt/agent/             policy-hook.mjs (Claude Code PreToolUse hook), claude-set
 mdt/container/         scripts that run inside the graphite-configuration container
 ```
 
-- Commands are `mdt <namespace> <command>`. The old top-level forms (`mdt push`, ...) fail
-  with `moved: use mdt mobile push` and are not classified by the policy.
+- Commands are `mdt <namespace> <command>`. The old top-level forms (`mdt push`, ...) and
+  moved forms (`mdt mobile push`, ...) fail with `moved: use mdt device push` and are not
+  classified by the policy.
 - The policy keys follow the same split. Communicators: `device`, `device-ui`,
-  `device-data`, `rest`. Parts: `mobile-framework`, `mobile-apps`, `mobile-publish`,
-  `manage`, `manage-import` and `manage-import-<part>` (one line in `MANAGE_PARTS`,
+  `device-data`, `browser`, `browser-ui`, `browser-data`, `rest`. Parts: `mobile-framework`,
+  `mobile-apps`, `mobile-publish`, `manage`, `manage-import` and `manage-import-<part>` (one line in `MANAGE_PARTS`,
   `lib/policy.mjs`, per part). A write to a server is decided by both the part and the
   communicator, the stricter wins. The old names `framework`, `apps`, `uploads` are read
   as aliases.
@@ -132,13 +134,17 @@ interoperate with IBM's ES5 classes).
   (`preview-middleware.js`) still expects the old CRA layout and isn't wired into
   graphite-cli 4. mdt uses run-as instead.
 
-## Driving the app (mdt device ui / tap / type / state)
+## Driving the app (`mdt device` & `mdt browser`)
 
-- mdt forwards `webview_devtools_remote_<pid>` to a local port, picks the Navigator
-  page target and evaluates JS there. The app document is reached through
-  `#navigator_Iframe`'s `contentDocument` (same origin). Clicks are CDP
-  `Input.dispatchMouseEvent` at the element's centre (iframe offset added), text
-  goes in via `Input.insertText`, Android back/wake via `adb shell input keyevent`.
+- Both `mdt device` and `mdt browser` share the same CDP driver (`mdt/lib/comm/drive.mjs`)
+  through pluggable connectors (`deviceConnector` via `adb forward` on `webview_devtools_remote_<pid>`,
+  `browserConnector` directly on Chrome/Edge's `--remote-debugging-port`).
+- On the device, everything runs against the Navigator page target and reaches the app
+  document through `#navigator_Iframe`'s `contentDocument` (same origin). In the browser,
+  there is no iframe and `__ctx` targets the top-level `window` directly.
+- Clicks are CDP `Input.dispatchMouseEvent` at the element's centre (iframe offset added on
+  device), text goes in via `Input.insertText`, Android back/wake via `adb shell input keyevent`
+  (browser `back` uses `history.back()`).
 - Graphite renders app.xml ids as DOM ids (`cardtemplate1[9]_chevron`,
   `<ds>_searchbuttongroup_...`): stable targets. Button text often sits in a
   non-standard `label=""` attribute; icons are `<svg aria-label>` or class
@@ -148,10 +154,39 @@ interoperate with IBM's ES5 classes).
   `mdt/container/test-hook.js` to the compiled `app/AppSwitcher.js` in the build
   container, which exposes it as `window.__mdt.app` (`currentPage`, `findDatasource()`,
   `datasource.state.{itemCount,totalCount,loading,error}`).
-- `Runtime.enable` replays earlier console messages, so `mdt device console` also shows
-  errors from app start.
-- `screencap` is black while the screen is off (`dumpsys power` → `mWakefulness`),
+- `Runtime.enable` replays earlier console messages, so `console` also shows errors from
+  app start.
+- On the device, `screencap` is black while the screen is off (`dumpsys power` → `mWakefulness`),
   and `Page.captureScreenshot` hangs then. DOM, state and console work regardless.
+
+## Local browser preview (`mdt browser`)
+
+- `mdt browser start <app> --target <name>` spawns a detached background daemon
+  (`mdt/lib/comm/browser-daemon.mjs`) that starts Chrome or Edge with
+  `--remote-debugging-port` and an isolated persistent profile (`.mdt/browser/profiles/<target>[-<profile>]`)
+  and writes session metadata to `.mdt/browser/session.json`.
+- Rather than running a localhost reverse proxy (which breaks MAS OIDC/SAML `redirect_uri`
+  validation and domain-scoped SSO cookies), Chrome navigates directly to the **real Manage
+  Graphite URL**: `<origin>/<context>/oslc/graphite/<app>/index.html` (overridable via
+  `graphitePath` in `targets/<name>.json` or `--path`).
+- The daemon attaches CDP `Fetch.enable` + `Network.setBypassServiceWorker({bypass: true})` +
+  `Network.setCacheDisabled({cacheDisabled: true})`:
+  - **App entry Document (`Response` stage)**: lets `3xx` redirects (MAS `auth.<mas-domain>`,
+    SAML IdP), `401` challenges, and HTML login/SAML auto-POST pages pass through untouched so
+    MAS LDAP/SAML/MFA login works natively. Once authenticated (including `404` for apps not yet
+    uploaded to Manage), the daemon fulfills the response with local `out/<app>/www/index.html`.
+  - **App subresources (`Request` stage)**: serves files under `/<context>/oslc/graphite/<app>/`
+    straight from `out/<app>/www/` with `Cache-Control: no-store`; missing files fall through to
+    Manage.
+  - **`readOnly: true` targets**: blocks non-GET requests (and `?action=wsmethod:`) under
+    `/<context>/(oslc|api)/` with HTTP 403 while still allowing auth endpoints.
+- Chromium allows multiple simultaneous CDP clients on one page, so you can click manually and
+  use `F12` DevTools in the opened browser window while `mdt browser ui|tap|state|console|network`
+  drives and inspects the same tab.
+- TLS: uses the OS trust store by default; `target.cacert` passes its PEM SPKI hashes via
+  `--ignore-certificate-errors-spki-list`; `target.insecure` passes `--ignore-certificate-errors`.
+- Limitations vs a real device: no Cordova plugins (camera/barcode/GPS) and no encrypted offline
+  JSONStore SQLite DB (`maximo-js-api` runs in online browser mode, like Manage Role-Based Apps).
 
 ## mdt rest
 

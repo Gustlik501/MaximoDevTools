@@ -3,9 +3,10 @@
 This repo keeps a Maximo project's configuration in git (Maximo Dev Tools: Mobile +
 Manage), driven by the `mdt` CLI (`mdt.cmd` on Windows, `./mdt.sh` elsewhere):
 `mdt mobile ...` (apps and framework; builds run inside IBM's graphite-configuration
-image), `mdt device ...` (the connected device), `mdt manage ...` (Manage configuration),
+image), `mdt device ...` (the connected Android device), `mdt browser ...` (local Chrome/Edge
+preview connected to a target), `mdt manage ...` (Manage configuration),
 `mdt rest ...` (Maximo REST). Usage: README.md, `mdt help <namespace>`. How the image,
-build, device, upload and Manage export/import work: docs/internals.md. Run `mdt status`
+build, device, browser, upload and Manage export/import work: docs/internals.md. Run `mdt status`
 and `mdt policy` before you start.
 
 ## Permission policy (the user decides)
@@ -16,9 +17,12 @@ it with `mdt policy set key=value` in their own terminal. Agents never change
 either file; asking the user to change it is fine.
 
 ```mdt-policy
-device: ask             # off | read-only | ask | auto   push, reload, restore, restart on the device
-device-ui: ask          # off | read-only | ask | auto   driving the app: tap, type, key, eval
-device-data: ask        # ask | auto                     saving/syncing records while driving
+device: ask             # off | read-only | ask | auto   push, deploy, reload, restore, restart on the device
+device-ui: ask          # off | read-only | ask | auto   driving the app on the device: tap, type, key, eval
+device-data: ask        # ask | auto                     saving/submitting/syncing records while driving the device
+browser: ask            # off | read-only | ask | auto   start, deploy, reload, stop local browser preview
+browser-ui: ask         # off | read-only | ask | auto   driving the app in the browser: tap, type, key, eval
+browser-data: ask       # ask | auto                     saving/submitting records while driving the browser
 rest: read-only         # off | read-only | ask | auto   Maximo REST (GET = read, rest = write)
 mobile-framework: ask   # read-only | ask | auto         editing Mobile/Framework/CUSTOMIZED   (was: framework)
 mobile-apps: auto       # read-only | ask | auto         editing Mobile/Apps/CUSTOMIZED        (was: apps)
@@ -30,13 +34,13 @@ manage-import-scripts:  # never | ask | auto             optional override for s
 
 | level | meaning |
 |---|---|
-| `off` | don't touch the device (for `rest`: Maximo) at all, not even to read |
-| `read-only` | look only (`mdt device status`, `ui`, `screenshot`, `console`, `state`, `logcat`, `mdt mobile backup`; for `rest`: GET, `mdt manage export`/`diff`); no changes |
+| `off` | don't touch the device / browser / Maximo at all, not even to read |
+| `read-only` | look only (`mdt device status`, `ui`, `screenshot`, `console`, `state`, `logcat`, `backup`; `mdt browser status`, `ui`, `screenshot`, `console`, `state`, `network`; for `rest`: GET, `mdt manage export`/`diff`); no changes |
 | `ask` | ask the user before each action of that kind and wait for an explicit yes |
 | `auto` | go ahead without asking, then report what you did |
 | `never` | not allowed; tell the user what they would have to do themselves |
 
-- `device`, `device-ui`, `device-data`, `rest` are communicators (moving data to and from
+- `device`, `device-ui`, `device-data`, `browser`, `browser-ui`, `browser-data`, `rest` are communicators (moving data to and from
   an environment); `mobile-*` and `manage*` are the configuration parts (folders in git).
 - **Writing to a server needs both**: `mdt manage import` follows `manage-import-<part>`
   (or `manage-import` when that is unset) **and** `rest` (`ask` or `auto`); the stricter
@@ -46,7 +50,8 @@ manage-import-scripts:  # never | ask | auto             optional override for s
 
 **Reading files is never restricted.** `read-only` means "no changes": read, grep,
 diff and compare anything (OOTB, CUSTOMIZED, framework, apps, Manage) without asking.
-Only `device: off` also stops *reading the device*, and `rest: off` reading Maximo.
+Only `device: off` stops *reading the device*, `browser: off` *reading the browser*, and
+`rest: off` *reading Maximo*.
 
 Always free: reading files, `mdt mobile build`, `mdt mobile package`, `mdt mobile diff`,
 `mdt status`, dry runs (`--dry-run`, incl. `mdt mobile upgrade --dry-run` and
@@ -60,29 +65,36 @@ opens an approval prompt, `off`/`read-only`/`never` block the call. mdt itself
 also refuses blocked actions when it runs non-interactively. Other agents must
 follow this section themselves: for `ask`, ask in chat and wait.
 
-## Testing on the device
+## Testing on the device or in the browser
 
-The connected phone or tablet runs a real Maximo Mobile against a real Maximo
+Both the connected phone/tablet and the local browser preview talk to a real Maximo
 server (UAT or prod data).
 
-- Loop: change, `mdt mobile build <app> --debug`, `mdt mobile push <app>`, then
-  `mdt device wait`, `ui`, `tap`/`type`, `state`, `console --errors`, `screenshot`, then
-  report. The `mdt-test` skill has the details.
-- Without `device-data: auto`, ask before anything that saves, submits, changes
-  status, deletes, starts/stops timers or syncs. Navigating, opening, searching,
-  scrolling and filling a form without saving are fine under `device-ui`.
-- Never: uninstall the app, clear its data (`pm clear`), log out, delete the offline
-  database, change device settings. Unsynced offline transactions would be lost.
-- Prefer mdt for device work. Raw `adb` follows the same keys as mdt (reads:
+- **Device loop**: change, `mdt mobile build <app> --debug`, `mdt device push <app>` (or
+  `mdt device deploy <app> --debug`), then `mdt device wait`, `ui`, `tap`/`type`, `state`,
+  `console --errors`, `screenshot`, then report. The `mdt-test` skill has the details.
+- **Browser loop (no device needed)**: change, `mdt mobile build <app> --debug`,
+  `mdt browser start <app> --target <name>` (or `mdt browser deploy <app> --debug`), let
+  the user log in with LDAP/SAML in Chrome, then `mdt browser wait`, `ui`, `tap`/`type`,
+  `state`, `console --errors`, `network --errors`, `screenshot`. `mdt browser reload` picks
+  up a new build without losing the login session.
+- Without `device-data: auto` (or `browser-data: auto` in the browser), ask before anything
+  that saves, submits, changes status, deletes, starts/stops timers or syncs. Navigating,
+  opening, searching, scrolling and filling a form without saving are fine under
+  `device-ui` / `browser-ui`.
+- Never on the device: uninstall the app, clear its data (`pm clear`), log out, delete the
+  offline database, change device settings. Unsynced offline transactions would be lost.
+- Prefer mdt for device and browser work. Raw `adb` follows the same keys as mdt (reads:
   `device`, `shell input`: `device-ui`, anything else: `device`); uninstall, `pm clear`,
   `rm`, `settings put` and reboot always need approval.
-- Maximo data (records the device user can't see, creating test data): `mdt rest` with
+- Maximo data (records the test user can't see, creating test data): `mdt rest` with
   the target's API key; `--via device` (tunneled through the device, runs as the key's
   owner) when the PC has no VPN to the server. It follows
   `rest` (GET = read, POST/PATCH/DELETE/`--action` = write).
 - Maximo REST only through `mdt rest` and `mdt manage`: no raw `curl`/`Invoke-WebRequest`
-  to Maximo and no REST calls in `mdt device eval`. The hook can't classify those.
-- `mdt mobile push` backs up first; `mdt mobile restore <app>` puts the server version back.
+  to Maximo and no REST calls in `mdt device eval` / `mdt browser eval`. The hook can't
+  classify those.
+- `mdt device push` backs up first; `mdt device restore <app>` puts the server version back.
   Tell the user when the device runs a pushed (non-server) build.
 
 ## Code rules

@@ -1,9 +1,10 @@
-// Driving the app on the device over the WebView DevTools protocol (CDP).
-// Everything runs against the Navigator page; app code lives in its
-// same-origin iframe #navigator_Iframe, reached via contentWindow.
+// Driving the app over the Chrome DevTools Protocol (CDP).
+// Works with any connector that exposes a CDP HTTP endpoint:
+//   - Android WebView via adb forward (`deviceConnector(dev)`): Navigator page + #navigator_Iframe
+//   - Local Chromium browser (`browserConnector(session)`): top-level app page
 //
-// Read-only: ui, wait, scroll, state, console, screenshot, logcat
-// Changes app state: tap, type, key, eval (policy: device-ui)
+// Read-only: ui, wait, scroll, state, console, screenshot, logcat, network
+// Changes app state: tap, type, key, eval (policy: device-ui / browser-ui)
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -20,17 +21,55 @@ function freePort() {
   });
 }
 
+/** Wrap a Device instance in the connector shape used by drive.mjs. */
+export function deviceConnector(dev) {
+  if (dev && typeof dev.openEndpoint === 'function') return dev;
+  return {
+    kind: 'device',
+    dev,
+    async openEndpoint() {
+      const sock = dev.devtoolsSocket();
+      if (!sock) fail(`no WebView DevTools socket: is ${dev.pkg} running?`);
+      const port = await freePort();
+      dev.cap(['forward', `tcp:${port}`, `localabstract:${sock}`]);
+      return {
+        listUrl: `http://127.0.0.1:${port}/json/list`,
+        pickPage: list => list.find(t => t.type === 'page' && t.url.includes('/www/apps/navigator/')) || list.find(t => t.type === 'page'),
+        cleanup: () => dev.cap(['forward', '--remove', `tcp:${port}`], {allowFail: true})
+      };
+    },
+    tapXY(x, y) {
+      dev.shell(`input tap ${Math.round(x)} ${Math.round(y)}`);
+      return info(`tapped screen at ${x},${y} (device pixels)`);
+    },
+    keyBack() {
+      dev.shell('input keyevent KEYCODE_BACK');
+      return info('pressed Android Back');
+    },
+    keyWake() {
+      dev.shell('input keyevent KEYCODE_WAKEUP');
+      return info(`screen: ${screenState(dev)} (a lock screen, if set, still needs the user)`);
+    },
+    requireAwake() {
+      requireAwake(dev);
+    },
+    nativeScreenshot(file) {
+      return screenshot(dev, file);
+    }
+  };
+}
+
+const asConnector = target => (target && typeof target.openEndpoint === 'function' ? target : deviceConnector(target));
+
 export class Cdp {
-  static async open(dev) {
-    const sock = dev.devtoolsSocket();
-    if (!sock) fail(`no WebView DevTools socket: is ${dev.pkg} running?`);
-    const port = await freePort();
-    dev.cap(['forward', `tcp:${port}`, `localabstract:${sock}`]);
-    const s = new Cdp(dev, port);
+  static async open(target) {
+    const conn = asConnector(target);
+    const ep = await conn.openEndpoint();
+    const s = new Cdp(ep.cleanup);
     try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(10000)})).json();
-      const page = list.find(t => t.type === 'page' && t.url.includes('/www/apps/navigator/')) || list.find(t => t.type === 'page');
-      if (!page) fail('no WebView page found');
+      const list = await (await fetch(ep.listUrl, {signal: AbortSignal.timeout(10000)})).json();
+      const page = ep.pickPage ? ep.pickPage(list) : list.find(t => t.type === 'page');
+      if (!page) fail(`no ${conn.kind === 'browser' ? 'browser' : 'WebView'} page found`);
       s.ws = new WebSocket(page.webSocketDebuggerUrl);
       await new Promise((res, rej) => {
         s.ws.onopen = res;
@@ -43,9 +82,8 @@ export class Cdp {
       throw e;
     }
   }
-  constructor(dev, port) {
-    this.dev = dev;
-    this.port = port;
+  constructor(cleanup = null) {
+    this._cleanup = cleanup;
     this.id = 0;
     this.pending = new Map();
     this.listeners = [];
@@ -85,12 +123,16 @@ export class Cdp {
     } catch {
       /* closing anyway */
     }
-    this.dev.cap(['forward', '--remove', `tcp:${this.port}`], {allowFail: true});
+    try {
+      this._cleanup?.();
+    } catch {
+      /* closing anyway */
+    }
   }
 }
 
-async function withCdp(dev, fn) {
-  const s = await Cdp.open(dev);
+async function withCdp(target, fn) {
+  const s = await Cdp.open(target);
   try {
     return await fn(s);
   } finally {
@@ -103,7 +145,7 @@ async function withCdp(dev, fn) {
 const INTERACTIVE =
   'button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],[role=combobox],[tabindex]:not([tabindex="-1"])';
 
-// shared JS put in front of every page script: picks the app frame (or Navigator)
+// shared JS put in front of every page script: picks the app frame (or top-level window)
 const PRELUDE = `
 const __SEL = ${JSON.stringify(INTERACTIVE)};
 const __ctx = (want) => {
@@ -111,11 +153,15 @@ const __ctx = (want) => {
   const open = !!(f && f.style.display !== 'none' && f.contentWindow && f.contentDocument);
   let useFrame = open && want !== 'navigator';
   if (want && want !== 'current' && want !== 'navigator') {
-    if (!open || !f.contentWindow.location.href.includes('/apps/' + want + '/')) return {error: 'app ' + want + ' is not open in Navigator'};
+    const inFrame = open && f.contentWindow.location.href.includes('/apps/' + want + '/');
+    const inTop = !open && (window.location.href.includes('/graphite/' + want + '/') || window.location.href.includes('/apps/' + want + '/'));
+    if (!inFrame && !inTop) return {error: 'app ' + want + ' is not open'};
   }
   const win = useFrame ? f.contentWindow : window;
   const r = useFrame ? f.getBoundingClientRect() : {left: 0, top: 0};
-  const app = useFrame ? ((win.location.pathname.match(/apps\\/([^/]+)/) || [])[1] || '?') : 'navigator';
+  const app = useFrame
+    ? ((win.location.pathname.match(/apps\\/([^/]+)/) || [])[1] || '?')
+    : ((win.location.pathname.match(/(?:graphite|apps)\\/([^/]+)/) || [])[1] || (win.__mdt && win.__mdt.app && win.__mdt.app.name) || (f ? 'navigator' : 'page'));
   return {win, doc: win.document, ox: r.left, oy: r.top, app};
 };
 const __vis = (c, el) => {
@@ -232,31 +278,31 @@ export function formatUi(u) {
   return lines.join('\n');
 }
 
-function targetOf(opt, positional) {
+function targetOf(opt, positional, ns = 'device') {
   const t = {nth: opt.nth ? Number(opt.nth) : undefined};
   if (opt.id) t.id = String(opt.id);
   else if (opt.selector) t.selector = String(opt.selector);
   else if (opt.text) t.text = String(opt.text);
   else if (/^\d+$/.test(String(positional || ''))) t.ref = String(positional);
   else if (positional) t.text = String(positional);
-  else fail('which element? pass a ref from `mdt device ui` (e.g. 12), visible text, or --selector <css>');
+  else fail(`which element? pass a ref from \`mdt ${ns} ui\` (e.g. 12), visible text, or --selector <css>`);
   return t;
 }
 
-async function locate(s, app, target) {
+async function locate(s, app, target, ns = 'device') {
   const r = await s.evaluate(
     pageScript(
       `
     const c = __ctx(A.app); if (c.error) return c;
     const el = __find(c, A.t);
-    if (!el) return {error: 'element not found' + (A.t.ref ? ' (refs change: run mdt device ui again)' : '')};
+    if (!el) return {error: 'element not found' + (A.t.ref ? ' (refs change: run mdt ' + A.ns + ' ui again)' : '')};
     if (el.ambiguous) return {error: 'several elements match, pass --nth N or a ref', matches: el.ambiguous};
     el.scrollIntoView({block: 'center', inline: 'center'});
     await new Promise(r => setTimeout(r, 150));
     const r = el.getBoundingClientRect();
     return {x: c.ox + r.left + r.width / 2, y: c.oy + r.top + r.height / 2, label: __label(el), tag: el.tagName.toLowerCase()};
   `,
-      {app, t: target}
+      {app, t: target, ns}
     )
   );
   if (r?.error) fail(`${r.error}${r.matches ? `:\n  ${r.matches.join('\n  ')}` : ''}`);
@@ -269,15 +315,19 @@ async function click(s, x, y) {
   await s.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1});
 }
 
-export async function tap(dev, positional, opt) {
+export async function tap(target, positional, opt) {
+  const conn = asConnector(target);
   if (opt.xy) {
     const [x, y] = String(opt.xy).split(',').map(Number);
-    dev.shell(`input tap ${Math.round(x)} ${Math.round(y)}`);
-    return info(`tapped screen at ${x},${y} (device pixels)`);
+    if (conn.tapXY) return conn.tapXY(x, y);
+    return withCdp(conn, async s => {
+      await click(s, x, y);
+      info(`clicked at ${x},${y} (viewport pixels)`);
+    });
   }
-  const t = targetOf(opt, positional);
-  return withCdp(dev, async s => {
-    const el = await locate(s, opt.app || 'current', t);
+  const t = targetOf(opt, positional, conn.kind);
+  return withCdp(conn, async s => {
+    const el = await locate(s, opt.app || 'current', t, conn.kind);
     if (opt.js) {
       await s.evaluate(pageScript(`const c = __ctx(A.app); const el = __find(c, A.t); el.click(); return true;`, {app: opt.app || 'current', t}));
     } else await click(s, el.x, el.y);
@@ -285,11 +335,12 @@ export async function tap(dev, positional, opt) {
   });
 }
 
-export async function type(dev, positional, text, opt) {
-  if (text === undefined) fail('usage: mdt device type <ref|text|--selector css> "<text>" [--clear] [--enter]');
-  const t = targetOf(opt, positional);
-  return withCdp(dev, async s => {
-    const el = await locate(s, opt.app || 'current', t);
+export async function type(target, positional, text, opt) {
+  const conn = asConnector(target);
+  if (text === undefined) fail(`usage: mdt ${conn.kind} type <ref|text|--selector css> "<text>" [--clear] [--enter]`);
+  const t = targetOf(opt, positional, conn.kind);
+  return withCdp(conn, async s => {
+    const el = await locate(s, opt.app || 'current', t, conn.kind);
     await click(s, el.x, el.y);
     if (opt.clear) {
       await s.evaluate(
@@ -328,18 +379,22 @@ export function screenState(dev) {
   return (dev.shell('dumpsys power', {allowFail: true}).match(/mWakefulness=(\w+)/) || [])[1] || 'unknown';
 }
 
-export async function key(dev, name) {
+export async function key(target, name) {
+  const conn = asConnector(target);
   if (/^back$/i.test(name)) {
-    dev.shell('input keyevent KEYCODE_BACK');
-    return info('pressed Android Back');
+    if (conn.keyBack) return conn.keyBack();
+    return withCdp(conn, async s => {
+      await s.evaluate('history.back(); true');
+      info('navigated back');
+    });
   }
   if (/^wake(up)?$/i.test(name)) {
-    dev.shell('input keyevent KEYCODE_WAKEUP');
-    return info(`screen: ${screenState(dev)} (a lock screen, if set, still needs the user)`);
+    if (conn.keyWake) return conn.keyWake();
+    return info('browser window does not sleep');
   }
   const k = Object.keys(KEYS).find(x => x.toLowerCase() === String(name).toLowerCase());
-  if (!k) fail(`keys: back, wake, ${Object.keys(KEYS).join(', ')}`);
-  return withCdp(dev, async s => {
+  if (!k) fail(`keys: back${conn.kind === 'device' ? ', wake' : ''}, ${Object.keys(KEYS).join(', ')}`);
+  return withCdp(conn, async s => {
     await pressKey(s, k);
     info(`pressed ${k}`);
   });
@@ -472,10 +527,11 @@ export function screenshot(dev, file) {
   return file;
 }
 
-export async function webviewScreenshot(dev, file) {
-  requireAwake(dev);
-  file ??= path.join(P.state, 'screens', `${stamp()}-webview.png`);
-  return withCdp(dev, async s => {
+export async function webviewScreenshot(target, file) {
+  const conn = asConnector(target);
+  conn.requireAwake?.();
+  file ??= path.join(P.state, 'screens', `${stamp()}-${conn.kind === 'browser' ? 'browser' : 'webview'}.png`);
+  return withCdp(conn, async s => {
     const r = await s.send('Page.captureScreenshot', {format: 'png'}, 10000);
     if (!r.result?.data) fail('Page.captureScreenshot failed');
     fs.mkdirSync(path.dirname(file), {recursive: true});
