@@ -112,6 +112,15 @@ copies the build env (`VITE_MAS_DOMAIN`, ...) from the device. Without a device,
   builds and opens Chrome on the real Manage URL (`/maximo/oslc/graphite/techmobile/index.html`)
   while serving your local `out/techmobile/www` bundle over CDP. Log in manually with MAS
   LDAP/SAML as any test user; rebuilds + `mdt browser reload` (or `F5`) keep your session.
+- **Manage itself, no app or build**: `mdt browser start --target uat` opens Manage in the same
+  managed browser (`--path maximo/ui/...` or a full URL for another page), to be driven with
+  `mdt browser ui|tap|type|...`. Refused on `"readOnly": true` targets: Manage's pages save
+  through `/ui/`, which mdt can't tell from reading.
+- **Only the device reaches the server (VPN)?** `mdt browser start ... --via device`: the
+  browser gets its whole network, name lookups included, from the connected device. USB
+  tethering alone doesn't do that, Android doesn't share its VPN with tethered computers.
+  `"restVia": "device"` in the target makes it the default. Any app or APK will do, only USB
+  debugging must be on.
 - `mdt mobile diff` shows what you changed vs IBM and writes `patches/framework.patch`,
   `patches/techmobile.patch`.
 
@@ -164,6 +173,7 @@ mdt device screenshot                  # PNG (screen must be on)
 
 # browser (no device needed; click manually and use F12 DevTools in the same Chrome window)
 mdt browser start techmobile --target uat [--viewport phone|tablet] [--headless]
+mdt browser start --target uat --via device   # Manage itself, through the device's network (VPN)
 mdt browser ui | tap | type | wait | state | console --errors | screenshot
 mdt browser network --errors           # captured Maximo/app HTTP requests and readOnly blocks
 mdt browser reload                     # pick up a new build without losing your MAS login session

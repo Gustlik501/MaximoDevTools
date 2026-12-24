@@ -13,7 +13,8 @@ mdt/lib/policy.mjs     agent policy: keys, AGENTS.md / AGENTS.local.md, command 
 mdt/lib/container.mjs  Podman/Docker
 mdt/lib/comm/          communicators, they move data and know nothing about its content:
                        adb.mjs, device.mjs (push, reload, backup), browser.mjs + browser-daemon.mjs
-                       (Chrome/Edge preview + CDP Fetch bundle override), drive.mjs (shared CDP: ui, tap, ...),
+                       (Chrome/Edge preview + CDP Fetch bundle override), device-proxy.mjs (the
+                       browser's network via the device), drive.mjs (shared CDP: ui, tap, ...),
                        rest.mjs (Maximo REST, local or via the device), target.mjs, upload.mjs
 mdt/lib/config/        configuration parts, folders in git: mobile.mjs (OOTB imports, diff,
                        upgrade, image), manage-autoscript.mjs, manage-common.mjs (the record
@@ -185,6 +186,28 @@ interoperate with IBM's ES5 classes).
   drives and inspects the same tab.
 - TLS: uses the OS trust store by default; `target.cacert` passes its PEM SPKI hashes via
   `--ignore-certificate-errors-spki-list`; `target.insecure` passes `--ignore-certificate-errors`.
+- Without an app, the session opens Manage itself (`/<context>/`, or `--path`): no `Fetch`
+  patterns, nothing served locally. Refused on `readOnly` targets (Manage's pages save through
+  `/<context>/ui/`, which the block above doesn't cover).
+- `loginUrl` in the target replaces MAS's default identity provider: when the top page leaves the
+  Manage origin for a login, the daemon navigates to `loginUrl`, once per login (reaching Manage
+  arms it again). A login page opened directly ends on the MAS home page (`home.<mas domain>`);
+  from there the daemon goes on to the page the session started with.
+- `via device` (`--via device`, or the target's `restVia`): `mdt/lib/comm/device-proxy.mjs`, an
+  HTTP proxy in the daemon (127.0.0.1, random port), passed to Chrome as `--proxy-server`. Chrome
+  then resolves no names itself and has no fallback to the PC's network.
+  - One relay on the device for every host: `toybox nc -L -s 127.0.0.1 -p <dp> sh -c 'read -r t h p;
+    ...; echo ok; ...; exec toybox nc "$h" "$p"'` plus one `adb forward`. The proxy opens a
+    connection per `CONNECT`, sends `<token> <host> <port>`, waits for `ok`, then copies bytes.
+    `mdt rest`'s relay (below) has one fixed destination; a MAS login already needs two hosts.
+  - The relay says `ok` before it connects, so a name that doesn't resolve or a refused connection
+    shows in Chrome as a closed connection. `mdt browser status` counts these and
+    `.mdt/browser/daemon.log` has `nc`'s message.
+  - A lost relay (device replugged) is replaced on the next request. It ends with the session, or
+    by `timeout` after 12 h if the daemon was killed. The random token keeps other apps on the
+    device from using it. The proxy port on the PC has no login: while the session runs, programs
+    on this PC could use it too.
+  - USB tethering is no substitute: Android doesn't route tethered clients into the device's VPN.
 - Limitations vs a real device: no Cordova plugins (camera/barcode/GPS) and no encrypted offline
   JSONStore SQLite DB (`maximo-js-api` runs in online browser mode, like Manage Role-Based Apps).
 

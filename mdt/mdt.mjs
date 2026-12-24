@@ -27,7 +27,7 @@ import * as managePersongroupteam from './lib/config/manage-persongroupteam.mjs'
 import * as manageQuery from './lib/config/manage-query.mjs';
 import {containerRun, containerScript, engine, engineStatus} from './lib/container.mjs';
 import {Device, backup, detectBuildEnv, printDevice, pushBundle, reload, restoreBackup} from './lib/comm/device.mjs';
-import {activeSession, browserConnector, browserNetwork, printBrowserStatus, reloadBrowser, requireSession, resolveBrowser, startBrowser, stopBrowser} from './lib/comm/browser.mjs';
+import {activeSession, browserConnector, browserNetwork, printBrowserStatus, reloadBrowser, requireSession, resolveBrowser, resolveTarget, startBrowser, stopBrowser} from './lib/comm/browser.mjs';
 import {BUNDLE, OSES, adbVersion, bundledAdb, bundledRevision, resolveAdb, updateAdb} from './lib/comm/adb.mjs';
 import {describeTarget, loadTarget, uploadZip} from './lib/comm/upload.mjs';
 import {targetNames, targetSummary} from './lib/comm/target.mjs';
@@ -766,7 +766,10 @@ drive & test the app   (target = the visible app; --app <id>|navigator)
 preview lifecycle   (serves out/<app>/www on the real Manage URL; MAS LDAP/SAML login works natively)
   start <app> --target T [--release [dir]] [--headless] [--viewport phone|tablet|WxH]
                          [--profile name] [--path /maximo/oslc/graphite] [--browser exe] [--restart] [--dry-run]
+  start --target T [--path maximo/ui/... | URL]   no app: Manage itself (or that page), no build needed
   deploy <app> [--target T] [--debug] [--no-framework] [--headless] [--viewport ...]   build + start/reload
+  --via device [--serial S]   the browser gets its whole network (names included) from the connected device, for
+                              when only the device reaches the servers (VPN); the target's "restVia" is the default
   reload                      reload the page (picks up a new build; keeps your login session)
   stop                        close the managed browser and stop the interceptor daemon
   status                      running session, target, URL, DevTools port, intercepted/blocked request counts
@@ -935,35 +938,45 @@ async function device(cfg, cmd, rest, opt) {
   });
 }
 
+/** device: off also stops mdt browser via device (adb shell + forward), like mdt rest --via device */
+function refuseIfDeviceOff(opt) {
+  if (viaOf(resolveTarget(opt.target), opt) === 'device') refuseIfBlocked('device-read');
+}
+
 async function browser(cfg, cmd, rest, opt) {
   if (cmd === 'status') return printBrowserStatus(cfg);
   if (cmd === 'stop') return stopBrowser();
   if (cmd === 'start') {
-    const bundle = browserBundleFor(cfg, rest[0], opt);
+    const bundle = rest[0] ? browserBundleFor(cfg, rest[0], opt) : null; // no app: Manage itself
     if (opt['dry-run']) {
       const br = resolveBrowser(cfg, opt.browser);
-      console.log(`browser start ${bundle.appId} (${bundle.meta?.debug ? 'debug' : 'release'}, ${bundle.from}):`);
-      console.log(`  bundle   ${rel(bundle.wwwDir)}`);
-      console.log(`  target   ${opt.target || '(sole target in targets/)'}`);
+      const t = resolveTarget(opt.target);
+      console.log(bundle ? `browser start ${bundle.appId} (${bundle.meta?.debug ? 'debug' : 'release'}, ${bundle.from}):` : 'browser start: Manage itself, no local bundle:');
+      if (bundle) console.log(`  bundle   ${rel(bundle.wwwDir)}`);
+      console.log(`  target   ${t.name} (${t.domain})`);
+      console.log(`  network  ${viaOf(t, opt) === 'device' ? 'all of it through the connected device' : 'this PC'}`);
       console.log(`  browser  ${br ? br.path : 'not found'}`);
       return;
     }
+    refuseIfDeviceOff(opt);
     return void (await startBrowser(cfg, bundle, opt));
   }
   if (cmd === 'deploy') {
     const cur = await activeSession();
-    const effOpt = !opt.target && cur ? {...opt, target: cur.targetName} : opt;
+    const effOpt = !opt.target && cur ? {...opt, target: cur.targetName, via: opt.via || cur.via} : opt;
     if (opt['dry-run']) {
       const app = appOf(rest[0]);
       console.log(`browser deploy ${app.id} (${opt.debug ? 'debug' : 'release'}): would build then ${cur ? 'reload/switch' : 'start'} browser on ${effOpt.target || '(sole target)'}`);
       return;
     }
+    refuseIfDeviceOff(effOpt);
     buildApp(cfg, rest[0], opt);
     const bundle = browserBundleFor(cfg, rest[0], effOpt);
     return void (await startBrowser(cfg, bundle, effOpt));
   }
   if (cmd === 'reload') {
     const s = await requireSession();
+    if (!s.appId) return reloadBrowser();
     const outMeta = readJson(path.join(P.out(s.appId), 'mdt-build.json'));
     const bundle = outMeta && fs.existsSync(path.join(P.out(s.appId), 'www', 'index.html')) ? {wwwDir: path.join(P.out(s.appId), 'www'), meta: outMeta} : null;
     return reloadBrowser(bundle);

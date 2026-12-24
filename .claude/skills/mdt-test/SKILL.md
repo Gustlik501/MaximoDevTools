@@ -17,6 +17,8 @@ mdt mobile build <app> --debug            # ~70 s, run in background; debug buil
 mdt device push <app>                     # device: backup, install, reload the app in Navigator
 # OR without a device:
 mdt browser start <app> --target <name>   # browser: opens Chrome on Manage URL; user logs in via LDAP/SAML
+mdt browser start --target <name>         # browser: Manage itself (no app, no build); --path maximo/ui/... for a page
+                                          # add --via device when only the device reaches the server (VPN)
 mdt browser reload                        # browser: pick up a new build without losing the login session
 
 mdt <ns> wait "<text on the page>"        # until the app has rendered

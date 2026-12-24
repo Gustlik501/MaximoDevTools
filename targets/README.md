@@ -27,14 +27,20 @@ For `mdt browser`:
 - No credentials are needed in the target file: Chrome opens the real Manage Graphite URL
   (`/<context>/oslc/graphite/<app>/index.html`) so MAS LDAP/SAML login works natively in the
   browser as any test user.
+- `loginUrl` (optional): the login page to use when the environment's default identity provider
+  isn't the one you want, e.g. `https://auth.<mas domain>/login/?id=default-ldap#/ldap` where MAS
+  goes to SAML by default. mdt opens it whenever Manage asks for a login, and goes on to Manage after it.
 - `graphitePath` (optional): override the default `/<context>/oslc/graphite` base path.
 - `readOnly: true` also applies to `mdt browser`: non-GET requests to `/<context>/(oslc|api)/`
-  are blocked in Chrome with HTTP 403.
+  are blocked in Chrome with HTTP 403. `mdt browser start` without an app (Manage itself) is
+  refused, because Manage's own pages save through `/<context>/ui/`.
+- `restVia: "device"` (or `--via device`) gives the browser the connected device's network, for
+  every host it opens (Manage, the MAS login, an identity provider).
 
 For `mdt rest` and `mdt manage`:
 - `readOnly: true`: mdt refuses everything but GET on this target (no imports either),
   whatever the agent policy. Use it for production and production-like environments.
-- `restVia`: `"local"` (default) sends from the PC with curl; `"device"` sends the same
+- `restVia` (also for `mdt browser`, see above): `"local"` (default) sends from the PC with curl; `"device"` sends the same
   curl through the connected device (a TCP relay on the device plus `adb forward`), for
   when only the device reaches the server (VPN). `--via` overrides it. `mdt mobile upload`
   uses the same setting (API key or userName + password targets).

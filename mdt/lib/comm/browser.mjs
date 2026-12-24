@@ -1,12 +1,16 @@
 // Local Chromium (Chrome/Edge) preview session + CDP connector for `mdt browser`.
 // Serves built bundles (out/<app>/www) over the real Manage Graphite URL via a background
 // CDP Fetch interceptor (browser-daemon.mjs), so MAS LDAP/SAML/OIDC login works natively.
+// Without a bundle the browser opens Manage itself. Via device (--via, or the target's restVia),
+// all its connections leave from the connected device (device-proxy.mjs).
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {P, abs, c, fail, info, ok, readJson, rel, warn} from '../util.mjs';
+import {Device} from './device.mjs';
+import {viaOf} from './rest.mjs';
 import {readTarget, targetNames} from './target.mjs';
 
 const DAEMON_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'browser-daemon.mjs');
@@ -77,7 +81,27 @@ export function resolveBrowser(cfg, override) {
   return null;
 }
 
-function resolveTarget(name) {
+/** the page a session without an app opens: a path on the target or a full URL; null = Manage's start page */
+function managePage(p) {
+  if (p === undefined || p === true) return null;
+  const s = String(p);
+  if (/^[a-z]:[\\/]/i.test(s)) fail(`"${s}" is a Windows path: Git Bash turns a leading / into one. Drop the leading / (or set MSYS_NO_PATHCONV=1).`);
+  if (/^https?:\/\//i.test(s)) return s;
+  return `/${s.replace(/^\/+/, '')}`;
+}
+
+/** the target's "loginUrl", checked: a full http(s) URL, or null */
+function loginUrlOf(t) {
+  if (!t.loginUrl) return null;
+  try {
+    if (/^https?:$/.test(new URL(t.loginUrl).protocol)) return t.loginUrl;
+  } catch {
+    /* not a URL */
+  }
+  fail(`${rel(t.file)}: "loginUrl" must be a full URL, e.g. https://auth.<mas domain>/login/?id=default-ldap#/ldap`);
+}
+
+export function resolveTarget(name) {
   if (name) return readTarget(name);
   const names = targetNames();
   if (names.length === 1) return readTarget(names[0]);
@@ -121,7 +145,7 @@ export async function activeSession() {
 
 export async function requireSession() {
   const s = await activeSession();
-  if (!s) fail('no browser preview is running: start one with `mdt browser start <app> --target <name>`');
+  if (!s) fail('no browser preview is running: start one with `mdt browser start [app] --target <name>`');
   return s;
 }
 
@@ -143,39 +167,55 @@ export function browserConnector(session) {
   };
 }
 
+const NO_APP = {appId: null, wwwDir: null, meta: null};
+
 /**
  * Start a browser preview session (or switch/reload if one is already running on the same target).
- * `bundle`: {appId, wwwDir, meta, from}
+ * `bundle`: {appId, wwwDir, meta, from}, or null for Manage itself (opt.path = the page to open)
  */
 export async function startBrowser(cfg, bundle, opt = {}) {
   const target = resolveTarget(opt.target);
-  if (!fs.existsSync(path.join(bundle.wwwDir, 'index.html'))) {
+  const via = viaOf(target, opt);
+  if (!bundle && target.readOnly) {
+    fail(`target ${target.name} is read-only ("readOnly": true in ${rel(target.file)}): mdt can only block writes under /api/ and /oslc/, and Manage's own pages save through /ui/. Use your own browser for this environment.`);
+  }
+  if (bundle && !fs.existsSync(path.join(bundle.wwwDir, 'index.html'))) {
     fail(`no index.html in ${rel(bundle.wwwDir)}: run \`mdt mobile build ${bundle.appId} --debug\` first`);
   }
+  const urlPath = bundle ? opt.path || target.graphitePath || null : managePage(opt.path);
+  bundle ??= NO_APP;
+  const what = bundle.appId || 'Manage';
 
   const cur = await activeSession();
   if (cur) {
     const sameTarget = cur.targetName === target.name;
     const sameProfile = !opt.profile || path.basename(cur.profileDir) === `${target.name}-${opt.profile}`;
-    if (sameTarget && sameProfile && !opt.restart) {
-      if (cur.appId === bundle.appId && cur.wwwDir === bundle.wwwDir && !opt.path) {
+    const sameVia = cur.via === via && (via !== 'device' || !opt.serial || cur.device?.serial === opt.serial);
+    if (sameTarget && sameProfile && sameVia && !opt.restart) {
+      if (bundle.appId && cur.appId === bundle.appId && cur.wwwDir === bundle.wwwDir && !opt.path) {
         await ctrlFetch(cur, '/reload', {method: 'POST', body: {wwwDir: bundle.wwwDir, buildMeta: bundle.meta}});
         ok(`reloaded ${bundle.appId} in running browser (${cur.appUrl})`);
         return activeSession();
       }
       const sw = await ctrlFetch(cur, '/switch', {
         method: 'POST',
-        body: {appId: bundle.appId, wwwDir: bundle.wwwDir, urlPath: opt.path || target.graphitePath || null, buildMeta: bundle.meta}
+        body: {appId: bundle.appId, wwwDir: bundle.wwwDir, urlPath, buildMeta: bundle.meta}
       });
-      ok(`switched running browser to ${bundle.appId} (${sw.url})`);
+      ok(`switched running browser to ${what} (${sw.url})`);
       return activeSession();
     }
-    info(`stopping previous browser session (${cur.appId} on ${cur.targetName}) ...`);
+    info(`stopping previous browser session (${cur.appId || 'Manage'} on ${cur.targetName}, via ${cur.via}) ...`);
     await stopBrowser({quiet: true});
   }
 
   const found = resolveBrowser(cfg, opt.browser);
   if (!found) fail('no Chrome, Edge or Chromium found (set "browser.executable" in mdt.json or pass --browser <path>)');
+
+  let device = null;
+  if (via === 'device') {
+    const dev = new Device(cfg, opt).select();
+    device = {adb: dev.adb, serial: dev.serial};
+  }
 
   const cdpPort = await freePort();
   const ctrlPort = await freePort();
@@ -197,8 +237,9 @@ export async function startBrowser(cfg, bundle, opt = {}) {
       {
         appId: bundle.appId,
         wwwDir: bundle.wwwDir,
-        urlPath: opt.path || target.graphitePath || null,
+        urlPath,
         buildMeta: bundle.meta || null,
+        device,
         target: {
           name: target.name,
           protocol: target.protocol,
@@ -208,7 +249,8 @@ export async function startBrowser(cfg, bundle, opt = {}) {
           readOnly: !!target.readOnly,
           insecure: !!target.insecure,
           cacert: cacertAbs,
-          graphitePath: target.graphitePath || null
+          graphitePath: target.graphitePath || null,
+          loginUrl: loginUrlOf(target)
         },
         profileDir,
         chromeExe: found.path,
@@ -237,9 +279,10 @@ export async function startBrowser(cfg, bundle, opt = {}) {
   while (Date.now() < deadline) {
     const s = await activeSession();
     if (s && s.daemonPid === child.pid) {
-      ok(`browser preview started: ${s.appId} on ${s.targetName}${s.targetReadOnly ? ' (readOnly: API writes blocked)' : ''}`);
+      ok(`browser preview started: ${what} on ${s.targetName}${s.targetReadOnly ? ' (readOnly: API writes blocked)' : ''}`);
       info(`url       ${s.appUrl}`);
-      info(`bundle    ${rel(s.wwwDir)}${bundle.meta?.debug ? ' (debug, source maps + test hook)' : ' (release)'}`);
+      if (s.device) info(`network   all of it through device ${s.device.serial} (proxy 127.0.0.1:${s.device.proxyPort})`);
+      if (bundle.appId) info(`bundle    ${rel(s.wwwDir)}${bundle.meta?.debug ? ' (debug, source maps + test hook)' : ' (release)'}`);
       info(`devtools  http://127.0.0.1:${s.cdpPort}  (profile: ${rel(s.profileDir)})`);
       if (!s.headless) info('log in as your test user in Chrome (LDAP / SAML); click manually or drive with `mdt browser ui|tap|state|console`');
       return s;
@@ -257,7 +300,7 @@ export async function reloadBrowser(bundle = null) {
   const s = await requireSession();
   const body = bundle ? {wwwDir: bundle.wwwDir, buildMeta: bundle.meta} : {};
   await ctrlFetch(s, '/reload', {method: 'POST', body});
-  ok(`reloaded ${s.appId} (${s.currentUrl || s.appUrl})`);
+  ok(`reloaded ${s.appId || 'Manage'} (${s.currentUrl || s.appUrl})`);
 }
 
 export async function stopBrowser({quiet = false} = {}) {
@@ -305,17 +348,22 @@ export async function printBrowserStatus(cfg) {
   console.log(`browser   ${found ? `${found.path} (${found.from})` : c.yellow('not found (install Chrome/Edge or set browser.executable in mdt.json)')}`);
   const s = await activeSession();
   if (!s) {
-    console.log('session   not running (start with: mdt browser start <app> --target <name>)');
+    console.log('session   not running (start with: mdt browser start [app] --target <name>)');
     return;
   }
   console.log(`session   running (daemon pid ${s.daemonPid}, browser pid ${s.chromePid}, ${s.headless ? 'headless' : 'visible'})`);
-  console.log(`app       ${s.appId}  (${rel(s.wwwDir)}${s.buildMeta?.debug ? ', debug' : s.buildMeta ? ', release' : ''})`);
+  if (s.appId) console.log(`app       ${s.appId}  (${rel(s.wwwDir)}${s.buildMeta?.debug ? ', debug' : s.buildMeta ? ', release' : ''})`);
+  else console.log('app       none: Manage itself, nothing served locally');
   console.log(`target    ${s.targetName}${s.targetReadOnly ? c.yellow('  readOnly (API writes blocked)') : ''}`);
+  if (s.device) {
+    const d = s.device;
+    console.log(`network   via device ${d.serial} (proxy 127.0.0.1:${d.proxyPort}): ${d.connections} connection(s)${d.failed ? c.red(`, ${d.failed} failed, last ${d.lastFailure}`) : ''}`);
+  }
   console.log(`app url   ${s.appUrl}`);
   if (s.currentUrl && s.currentUrl !== s.appUrl) console.log(`page url  ${s.currentUrl}`);
   console.log(`devtools  http://127.0.0.1:${s.cdpPort}  (profile: ${rel(s.profileDir)})`);
   if (s.viewport) console.log(`viewport  ${s.viewport.width}x${s.viewport.height}${s.viewport.mobile ? ' (mobile)' : ''}`);
-  if (s.stats) {
+  if (s.stats && (s.appId || s.targetReadOnly)) {
     const st = s.stats;
     console.log(`requests  ${st.localServed} local, ${st.passthrough} server${st.blockedWrites ? c.yellow(`, ${st.blockedWrites} blocked (readOnly)`) : ''}${st.errors ? c.red(`, ${st.errors} errors`) : ''}`);
   }

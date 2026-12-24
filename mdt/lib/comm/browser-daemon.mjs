@@ -5,11 +5,14 @@
 //      while auth redirects (MAS LDAP/SAML/OIDC) and Maximo API calls go to Manage.
 //   3. Enforces target.readOnly at the network boundary (blocks non-GET API/OSLC writes).
 //   4. Captures recent network traffic and serves a loopback control API for status/reload/switch/stop.
+//   5. Via device: runs the proxy that gives the browser the device's network (device-proxy.mjs).
+// Without an app (appId null) the browser shows Manage itself and nothing is served locally.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {DeviceProxy} from './device-proxy.mjs';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -151,7 +154,7 @@ const ctx = contextPrefix(cfg.target);
 const state = {
   appId: cfg.appId,
   wwwDir: cfg.wwwDir,
-  urlPath: cfg.urlPath || cfg.target.graphitePath || null,
+  urlPath: cfg.urlPath || (cfg.appId && cfg.target.graphitePath) || null, // app: the Graphite base path; no app: the page to open
   buildMeta: cfg.buildMeta || null,
   currentUrl: 'about:blank',
   targetId: null,
@@ -159,6 +162,51 @@ const state = {
   startedAt: new Date().toISOString(),
   stats: {localServed: 0, passthrough: 0, blockedWrites: 0, errors: 0}
 };
+
+// target.loginUrl: the login page to use instead of the identity provider MAS picks by default
+// (e.g. LDAP where SAML is the default). When the page leaves Manage for a login, go there, once
+// per login. A login page opened directly ends on the MAS home page: from there, go on to where
+// the session starts. Reaching Manage arms it again (session expired, logout).
+/** loginUrl's page with (at least) loginUrl's parameters: /login/ alone may still go to another provider */
+function isLoginPage(url) {
+  const [is, want] = [new URL(url), new URL(cfg.target.loginUrl)];
+  return is.origin === want.origin && is.pathname === want.pathname && [...want.searchParams].every(([k, v]) => is.searchParams.get(k) === v);
+}
+
+/** the MAS home page (home.<mas domain>, <workspace>.home.<mas domain>); before the login it only redirects */
+function isMasHome(url) {
+  const home = new URL(cfg.target.loginUrl).hostname.replace(/^auth\./, 'home.');
+  const {hostname} = new URL(url);
+  return home.startsWith('home.') && (hostname === home || hostname.endsWith(`.${home}`));
+}
+
+let loginArmed = !!cfg.target.loginUrl;
+let loginPending = false; // on loginUrl, not back yet
+function redirectLogin(cdp, url) {
+  if (!cfg.target.loginUrl || !/^https?:/i.test(url)) return;
+  if (new URL(url).origin === origin) {
+    loginArmed = true;
+    loginPending = false;
+    return;
+  }
+  if (loginPending && isMasHome(url)) {
+    loginPending = false;
+    log(`login done: ${url.split(/[?#]/)[0]} -> ${entryUrl()}`);
+    cdp.send('Page.navigate', {url: entryUrl()}, 60000).catch(e => log(`login return error: ${e.message}`));
+    return;
+  }
+  if (!loginArmed) return;
+  loginArmed = false;
+  loginPending = true;
+  if (isLoginPage(url)) return; // already there
+  log(`login: ${url.split(/[?#]/)[0]} -> ${cfg.target.loginUrl}`);
+  cdp.send('Page.navigate', {url: cfg.target.loginUrl}, 60000).catch(e => log(`login navigate error: ${e.message}`));
+}
+
+/** where the session starts: the app, or without one the Manage page (or full URL) in urlPath */
+function entryUrl() {
+  return state.appId ? appPaths().url : new URL(state.urlPath || `${ctx}/`, origin).href;
+}
 
 function appPaths() {
   const base = normalizeGraphiteBase(ctx, state.urlPath);
@@ -202,7 +250,7 @@ function isReadOnlyBlocked(urlObj, method) {
   const apiPrefix = `${ctx}/api/`;
   const oslcPrefix = `${ctx}/oslc/`;
   if (!p.startsWith(apiPrefix) && !p.startsWith(oslcPrefix)) return false;
-  if (p.startsWith(appPaths().prefix)) return false;
+  if (state.appId && p.startsWith(appPaths().prefix)) return false;
   if (AUTH_PATH_RE.test(p)) return false;
   const upper = String(method || 'GET').toUpperCase();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(upper)) return true;
@@ -211,17 +259,26 @@ function isReadOnlyBlocked(urlObj, method) {
 }
 
 function fetchPatterns() {
-  const {prefix, bare} = appPaths();
-  const patterns = [
-    {urlPattern: `${origin}${prefix}*`, requestStage: 'Request'},
-    {urlPattern: `${origin}${bare}`, resourceType: 'Document', requestStage: 'Response'},
-    {urlPattern: `${origin}${prefix}`, resourceType: 'Document', requestStage: 'Response'},
-    {urlPattern: `${origin}${prefix}index.html*`, resourceType: 'Document', requestStage: 'Response'}
-  ];
+  const patterns = [];
+  if (state.appId) {
+    const {prefix, bare} = appPaths();
+    patterns.push(
+      {urlPattern: `${origin}${prefix}*`, requestStage: 'Request'},
+      {urlPattern: `${origin}${bare}`, resourceType: 'Document', requestStage: 'Response'},
+      {urlPattern: `${origin}${prefix}`, resourceType: 'Document', requestStage: 'Response'},
+      {urlPattern: `${origin}${prefix}index.html*`, resourceType: 'Document', requestStage: 'Response'}
+    );
+  }
   if (cfg.target.readOnly) {
     patterns.push({urlPattern: `${origin}${ctx || ''}/*`, requestStage: 'Request'});
   }
   return patterns;
+}
+
+/** an empty pattern list would mean "every request": without patterns nothing is intercepted */
+function applyFetchPatterns(cdp) {
+  const patterns = fetchPatterns();
+  return patterns.length ? cdp.send('Fetch.enable', {patterns}) : cdp.send('Fetch.disable');
 }
 
 function isAppEntryPath(pathname) {
@@ -320,7 +377,7 @@ async function handlePaused(cdp, p) {
       });
     }
 
-    if (urlObj.origin === origin) {
+    if (state.appId && urlObj.origin === origin) {
       const {prefix} = appPaths();
       // Let Document requests for the app entry pass to Manage so Response stage sees auth redirects.
       if (resourceType === 'Document' && isAppEntryPath(urlObj.pathname)) {
@@ -349,7 +406,6 @@ async function handlePaused(cdp, p) {
 }
 
 function writeSession() {
-  const {url} = appPaths();
   const data = {
     daemonPid: process.pid,
     chromePid: state.chromePid,
@@ -361,7 +417,8 @@ function writeSession() {
     urlPath: state.urlPath,
     targetName: cfg.target.name,
     targetReadOnly: !!cfg.target.readOnly,
-    appUrl: url,
+    via: cfg.device ? 'device' : 'local',
+    appUrl: entryUrl(),
     profileDir: cfg.profileDir,
     viewport: cfg.viewport || null,
     headless: !!cfg.headless,
@@ -389,8 +446,14 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+let proxy = null; // via device
+
 async function main() {
   fs.mkdirSync(cfg.profileDir, {recursive: true});
+  if (cfg.device) {
+    proxy = new DeviceProxy({...cfg.device, log});
+    await proxy.start();
+  }
 
   const chromeArgs = [
     `--remote-debugging-port=${cfg.cdpPort}`,
@@ -414,9 +477,11 @@ async function main() {
   } else if (cfg.target.insecure) {
     chromeArgs.push('--ignore-certificate-errors');
   }
+  // every request of this browser, and every name lookup, through the device; no fallback to the PC's network
+  if (proxy) chromeArgs.push(`--proxy-server=http://127.0.0.1:${proxy.port}`);
   chromeArgs.push('about:blank');
 
-  log(`spawning browser: ${cfg.chromeExe} (cdp=${cfg.cdpPort}, ctrl=${cfg.ctrlPort}, app=${state.appId}, target=${cfg.target.name})`);
+  log(`spawning browser: ${cfg.chromeExe} (cdp=${cfg.cdpPort}, ctrl=${cfg.ctrlPort}, app=${state.appId || '-'}, target=${cfg.target.name}, via=${proxy ? `device ${cfg.device.serial}` : 'local'})`);
   const chrome = spawn(cfg.chromeExe, chromeArgs, {stdio: 'ignore'});
   state.chromePid = chrome.pid;
 
@@ -448,6 +513,7 @@ async function main() {
         /* ignore */
       }
     }
+    await proxy?.close().catch(e => log(`proxy close: ${e.message}`));
     removeSession();
     process.exit(0);
   };
@@ -480,6 +546,7 @@ async function main() {
       handlePaused(cdp, m.params);
     } else if (m.method === 'Page.frameNavigated' && !m.params.frame?.parentId) {
       state.currentUrl = m.params.frame.url;
+      redirectLogin(cdp, m.params.frame.url);
     } else if (m.method === 'Network.requestWillBeSent') {
       const p = m.params;
       const entry = {
@@ -527,9 +594,9 @@ async function main() {
       mobile: !!cfg.viewport.mobile
     });
   }
-  await cdp.send('Fetch.enable', {patterns: fetchPatterns()});
+  await applyFetchPatterns(cdp);
 
-  const startUrl = appPaths().url;
+  const startUrl = entryUrl();
   state.currentUrl = startUrl;
 
   server = http.createServer(async (req, res) => {
@@ -540,7 +607,6 @@ async function main() {
     try {
       const u = new URL(req.url, `http://127.0.0.1:${cfg.ctrlPort}`);
       if (req.method === 'GET' && u.pathname === '/status') {
-        const {url} = appPaths();
         return json(200, {
           ok: true,
           daemonPid: process.pid,
@@ -552,7 +618,9 @@ async function main() {
           wwwDir: state.wwwDir,
           targetName: cfg.target.name,
           targetReadOnly: !!cfg.target.readOnly,
-          appUrl: url,
+          via: proxy ? 'device' : 'local',
+          device: proxy ? {serial: cfg.device.serial, proxyPort: proxy.port, ...proxy.stats} : null,
+          appUrl: entryUrl(),
           currentUrl: state.currentUrl,
           profileDir: cfg.profileDir,
           viewport: cfg.viewport || null,
@@ -576,12 +644,12 @@ async function main() {
       }
       if (req.method === 'POST' && u.pathname === '/switch') {
         const body = await readBody(req);
-        if (body.appId) state.appId = body.appId;
-        if (body.wwwDir) state.wwwDir = body.wwwDir;
+        if (body.appId !== undefined) state.appId = body.appId; // null: Manage itself
+        if (body.wwwDir !== undefined) state.wwwDir = body.wwwDir;
         if (body.urlPath !== undefined) state.urlPath = body.urlPath;
         if (body.buildMeta !== undefined) state.buildMeta = body.buildMeta;
-        await cdp.send('Fetch.enable', {patterns: fetchPatterns()});
-        const nextUrl = appPaths().url;
+        await applyFetchPatterns(cdp);
+        const nextUrl = entryUrl();
         state.currentUrl = nextUrl;
         writeSession();
         cdp.send('Page.navigate', {url: nextUrl}, 60000).catch(e => log(`switch navigate error: ${e.message}`));
@@ -608,8 +676,9 @@ async function main() {
   cdp.send('Page.navigate', {url: startUrl}, 60000).catch(e => log(`navigate error: ${e.message}`));
 }
 
-main().catch(e => {
+main().catch(async e => {
   log(`fatal: ${e.stack || e.message}`);
+  await proxy?.close().catch(() => {});
   removeSession();
   process.exit(1);
 });
